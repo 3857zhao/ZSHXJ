@@ -238,6 +238,49 @@
 .map-viewport.is-panning .map-terrain::before,
 .map-viewport.is-panning :is(.map-terrain__patch,.map-terrain__name){opacity:0;transition:none}
 
+#app.page--room .room-atmosphere{
+  position:absolute;inset:0;z-index:3;pointer-events:none;overflow:hidden;
+  --air-tint:#eed9a8;--air-amount:.22;--air-gain:.22
+}
+#app.page--room .room-atmosphere::before,
+#app.page--room .room-atmosphere::after{
+  content:"";position:absolute;inset:-5%;pointer-events:none;
+}
+#app.page--room .room-atmosphere::before{
+  mix-blend-mode:screen;opacity:var(--air-amount);filter:blur(clamp(8px,1.2vw,19px));
+  background:radial-gradient(ellipse 41% 15% at 20% 67%,var(--air-tint),transparent 72%),
+             radial-gradient(ellipse 28% 12% at 77% 61%,var(--air-tint),transparent);
+  animation:room-air-drift 17s ease-in-out infinite alternate;
+}
+#app.page--room .room-atmosphere::after{
+  opacity:var(--air-gain);mix-blend-mode:screen;
+  background:radial-gradient(ellipse 25% 27% at 64% 59%,var(--air-tint),transparent 75%);
+  animation:room-air-light 6.7s ease-in-out infinite alternate;
+}
+#app.page--room :is([data-ambience=water],[data-ambience=water-night]) .room-atmosphere{
+  --air-tint:#a9d5cf;--air-amount:.24;--air-gain:.26
+}
+#app.page--room :is([data-ambience=water],[data-ambience=water-night]) .room-atmosphere::after{
+  background:repeating-linear-gradient(175deg,transparent 0%,transparent 2.8%,#cbeadd66 3.2%,transparent 4.4%);
+  mask-image:radial-gradient(ellipse 29% 12% at 58% 67%,#000,transparent 86%);
+  animation:room-water-shimmer 9s ease-in-out infinite alternate;
+}
+#app.page--room :is([data-ambience=embers],[data-ambience=night-watch],[data-ambience=banners]) .room-atmosphere{
+  --air-tint:#e9a25f;--air-amount:.14;--air-gain:.32
+}
+#app.page--room :is([data-ambience=embers],[data-ambience=night-watch]) .room-atmosphere::after{
+  animation:room-fire-light 2.85s ease-in-out infinite;
+}
+#app.page--room [data-ambience=morning] .room-atmosphere::after{
+  background:conic-gradient(from 130deg at 18% -12%,transparent 0deg,#f4dcacb2 10deg,transparent 20deg,#fff1cb69 33deg,transparent 38deg);
+  --air-gain:.29;
+}
+#app.page--room [data-ambience=mist] .room-atmosphere{--air-tint:#bec8bd;--air-amount:.28;--air-gain:.12}
+#app.page--room [data-ambience=wind] .room-atmosphere{--air-tint:#dfc69d;--air-amount:.28}
+@keyframes room-air-drift{from{translate:-5% 1%;scale:1.035 1}to{translate:8% -1.8%;scale:1.1 1.08}}
+@keyframes room-air-light{from{opacity:calc(var(--air-gain)*.55);translate:-1% 0}to{opacity:var(--air-gain);translate:1.4% -.5%}}
+@keyframes room-water-shimmer{from{translate:-3% 0}to{translate:5% .9%}}
+@keyframes room-fire-light{0%,100%{opacity:.22}24%{opacity:.32}38%{opacity:.25}64%{opacity:.34}80%{opacity:.26}}
 
 .story-feel-settings{display:grid;gap:9px;width:min(100%,410px);margin-bottom:18px}
 .story-feel-settings button{margin:0;text-align:left;justify-content:space-between}
@@ -293,5 +336,7 @@
   #app.page--map .story-location-ornament,
   #app.page--map .scene-gate .scene-gate__dot::before,
   .map-terrain::before,.map-terrain__patch,.map-terrain__sweep,.map-terrain__name,
-  #app.page--room .room-actor[data-visual-actor] .room-actor-body{animation:none!important;transition:none!important}
+  #app.page--room .room-actor[data-visual-actor] .room-actor-body,
+  #app.page--room .room-atmosphere::before,
+  #app.page--room .room-atmosphere::after{animation:none!important;transition:none!important}
 }

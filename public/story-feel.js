@@ -1,7 +1,9 @@
 
 import "./cursor-visual.js";
+import { createSound } from "./story-sound.js";
 
 const CURSOR_KEY = "zshxj.visual.c038.cursor";
+const SOUND_KEY = "zshxj.visual.c038.ambience";
 const texture = "/assets/ui/cursor-mineral-atlas.png";
 const nativeSurface = [
   "input", "textarea", "select", "[contenteditable]", "a[download]",
@@ -18,8 +20,23 @@ function save(key, value) {
   catch { /* Guest browser storage is optional. */ }
 }
 
+function modeFor(location) {
+  if (!location) return "map";
+  if (location.includes("yanwei")) return location.includes("night") ? "water-night" : "water";
+  if (location.includes("watch-night")) return "night-watch";
+  if (location.includes("diviner") || location.includes("academy-night")) return "embers";
+  if (location.includes("old-academy")) return "mist";
+  if (location.includes("valley") || location.includes("ferry") || location.includes("road")) return "wind";
+  if (location.includes("camp")) return "banners";
+  if (location.includes("jade")) return "morning";
+  return "dust";
+}
+
 export function mountStoryFeel(root) {
+  const sound = createSound();
+  let soundEnabled = read(SOUND_KEY, true);
   let cursorEnabled = read(CURSOR_KEY, true);
+  sound.enabled(soundEnabled, false);
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const template = document.getElementById("cursor-template");
   const layer = document.createElement("div");
@@ -60,6 +77,10 @@ export function mountStoryFeel(root) {
     if (viewed === area && family === level) return;
     area = viewed;
     level = family;
+    const tone = level === "room" ? modeFor(area) : level === "map" ? "map" : "dim";
+    if (stage) stage.dataset.ambience = tone;
+    if (level) sound.mode(tone);
+    sound.enabled(soundEnabled && Boolean(level), false);
     reset();
   }
 
@@ -128,6 +149,7 @@ export function mountStoryFeel(root) {
   }, {passive: true});
   window.addEventListener("pointerdown", event => {
     if (!root.contains(event.target)) return;
+    if (soundEnabled && level) sound.start();
     if (event.pointerType !== "mouse" || event.button !== 0) return;
     remember(event);
     pressed = true;
@@ -152,17 +174,36 @@ export function mountStoryFeel(root) {
   document.addEventListener("visibilitychange", reset);
   window.addEventListener("keydown", event => {
     if (["Tab", "Escape"].includes(event.key)) reset();
+    if (soundEnabled && level && root.contains(event.target)) sound.start();
   }, {passive: true});
+  root.addEventListener("click", event => {
+    if (!soundEnabled || !level) return;
+    const target = event.target.closest?.(".scene-gate, .room-actor--npc, .npc-dialogue-option, .mj-board-hotspot, .taosi-desk-hotspot");
+    if (!target || target.matches("[data-cursor-unavailable='true']")) return;
+    sound.start();
+    sound.ui(target.matches(".room-actor--npc") ? "open" : "tap");
+  }, {passive: true});
+  root.addEventListener("zshxj:room-step", () => {
+    if (soundEnabled && level === "room") sound.step();
+  });
+
   const observer = new MutationObserver(sceneMode);
   observer.observe(root, {childList: true, attributes: true, attributeFilter: ["class"]});
   sceneMode();
 
   return {
     cursorEnabled: () => cursorEnabled,
+    soundEnabled: () => soundEnabled,
     setCursor(value) {
       cursorEnabled = value;
       save(CURSOR_KEY, value);
       if (!value) reset();
+    },
+    setSound(value) {
+      soundEnabled = value;
+      save(SOUND_KEY, value);
+      sound.enabled(value && Boolean(level), false);
+      if (value && level) sound.start();
     },
   };
 }

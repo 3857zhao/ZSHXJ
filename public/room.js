@@ -159,6 +159,9 @@ export function createRoom({
     note.setAttribute('aria-label', '剧情预览，教学题板尚未制作，不产生通关成绩');
   }
   stage.setAttribute('aria-label', `${location.name || chapter.room} · 房间场景`);
+  const atmosphere = node('div', undefined, stage);
+  atmosphere.className = 'room-atmosphere';
+  atmosphere.setAttribute('aria-hidden', 'true');
   const canvas = node('canvas', undefined, stage);
   canvas.width = 1600; canvas.height = 900;
   canvas.className = 'room-canvas';

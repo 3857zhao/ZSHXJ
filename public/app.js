@@ -442,6 +442,7 @@ function showSettings() {
   panel.className = "story-feel-settings";
   for (const [label, read, update] of [
     ["玉锋光标", storyFeel.cursorEnabled, storyFeel.setCursor],
+    ["环境声与互动音效", storyFeel.soundEnabled, storyFeel.setSound],
   ]) {
     const option = button(label, panel, () => {
       update(!read());

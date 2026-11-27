@@ -244,11 +244,54 @@
 .story-feel-settings button[aria-pressed=true]::after{content:"开启";margin-inline-start:12px}
 .story-feel-settings button[aria-pressed=false]::after{content:"关闭";margin-inline-start:12px;opacity:.7}
 
+/* Larger authored figures share the original camera and foot anchor.
+   The standing pose and the normal walk remain separate assets. */
+#app.page--room .room-actor[data-visual-actor] .room-actor-body{
+  --draw-height:calc(var(--actor-art-height) * var(--room-actor-scale,1));
+  left:50%;right:auto;bottom:0;width:calc(var(--draw-height) * 292 / 464);height:var(--draw-height);
+  background:var(--actor-still) center bottom/contain no-repeat;
+  border:0;box-shadow:none;pointer-events:none;
+  transform:translateX(-50%);transform-origin:center bottom;
+  filter:drop-shadow(0 2px 2px #3b30234f);
+  animation:actor-breath var(--actor-rest-length,4.2s) ease-in-out infinite;
+}
+#app.page--room .room-actor[data-visual-actor]:is([data-actor-gait=walk],[data-actor-gait=settle]) .room-actor-body{
+  background:var(--actor-walk) var(--actor-frame,0%) bottom/800% 100% no-repeat;
+  transform:translateX(-50%) scaleX(var(--actor-direction,1));animation:none;
+}
+@keyframes actor-breath{
+  0%,100%{scale:1 1}
+  50%{scale:1 calc(1 + var(--actor-rest-rise,.009))}
+}
+#app.page--room .room-actor[data-visual-actor] .room-actor-shadow{
+  left:-8%;right:-8%;height:8%;bottom:-2%;background:#402f244d;
+}
+#app.page--room .room-actor--npc[data-visual-prompt] :is(.room-actor-body,.room-actor-shadow){display:none}
+#app.page--room .room-actor--npc[data-visual-prompt] .room-actor-nameplate{
+  display:grid;place-items:center;left:50%;top:auto;bottom:38%;transform:translateX(-50%);
+  width:max-content;min-width:62px;height:28px;padding:0 9px;white-space:nowrap;
+}
+#app.page--room .room-actor--npc[data-visual-prompt] .room-actor-nameplate-art{
+  position:absolute;inset:0;width:100%;height:100%;
+}
+#app.page--room .room-actor--npc[data-visual-prompt] .room-actor-nameplate-letters{
+  position:relative;inset:auto;writing-mode:horizontal-tb;font-size:13px;line-height:1.2;
+}
+#app.page--room .room-approach{
+  position:absolute;left:clamp(12px,2.6vw,38px);bottom:clamp(65px,10vh,99px);z-index:12;
+  border:1px solid #dbbb868c;border-left:2px solid #e3c394;border-radius:2px;
+  padding:7px 13px;min-height:37px;color:#f6dfb8;background:#142321e3;
+  font:600 14px/1.3 var(--font-heading);letter-spacing:.08em;box-shadow:0 4px 16px #1c201c43;
+}
+#app.page--room .room-approach[hidden]{display:none}
+#app.page--room .room-approach:is(:hover,:focus-visible){outline:1px solid #e9c690;outline-offset:2px;background:#23372d}
+
 @media (prefers-reduced-motion: reduce){
   #jade-game-pointer .cursor-svg *,
   #app.page--map .scene-gate .scene-gate__dot,
   #app.page--map .scene-gate .scene-gate__label,.scene-gate__ink,
   #app.page--map .story-location-ornament,
   #app.page--map .scene-gate .scene-gate__dot::before,
-  .map-terrain::before,.map-terrain__patch,.map-terrain__sweep,.map-terrain__name{animation:none!important;transition:none!important}
+  .map-terrain::before,.map-terrain__patch,.map-terrain__sweep,.map-terrain__name,
+  #app.page--room .room-actor[data-visual-actor] .room-actor-body{animation:none!important;transition:none!important}
 }

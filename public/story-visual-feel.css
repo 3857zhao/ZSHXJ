@@ -55,6 +55,21 @@
 #jade-game-pointer .intent-mark{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 #app .jade-cursor-target{cursor:none!important}
 
+.scene-wash{position:fixed;z-index:5400;inset:0;isolation:isolate;pointer-events:auto}
+.scene-wash__surface{position:absolute;inset:var(--ui-header-height,58px) 0 0;overflow:hidden}
+.scene-wash__art,.scene-wash__haze{position:absolute;width:100%;height:100%;inset:0;pointer-events:none;will-change:transform}
+.scene-wash__haze{
+  inset:-3%;width:106%;height:106%;opacity:0;filter:blur(11px);
+  background:radial-gradient(ellipse at 32% 58%,#b7d3c2a6,transparent 61%),
+             radial-gradient(ellipse at 72% 38%,#f2d8a5bb,transparent 69%);
+}
+.scene-wash__cue{
+  position:absolute;left:var(--wash-x,50%);top:var(--wash-y,50%);width:68px;aspect-ratio:1;
+  pointer-events:none;will-change:transform,opacity;opacity:0;mix-blend-mode:screen;
+  background:radial-gradient(ellipse,#feedb1a7 0,transparent 35%,#f5d88d85 46%,transparent 61%);
+}
+
+
 .story-feel-settings{display:grid;gap:9px;width:min(100%,410px);margin-bottom:18px}
 .story-feel-settings button{margin:0;text-align:left;justify-content:space-between}
 .story-feel-settings button[aria-pressed=true]::after{content:"开启";margin-inline-start:12px}

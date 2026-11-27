@@ -4,6 +4,12 @@
   "naming_convention": "English lowercase kebab-case with semantic names",
   "active_assets": [
     {
+      "from": "C-033 玉锋光标工房 / mineral-atlas.png",
+      "to": "/assets/ui/cursor-mineral-atlas.png",
+      "sha256": "c999d830c3dc07d115fe03b1a6b426c9fdff773b8a5b47e9c4ccc886654b404c",
+      "size": 2014400
+    },
+    {
       "from": "本次选择性移植包 / 铸算华夏纪 V2.14",
       "to": "/assets/leaderboard/dragon-background.png",
       "sha256": "8388cdb54164641e3ec2700e30b48d095a603b34747e785891832ebd3972a6f8",

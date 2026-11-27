@@ -1,6 +1,7 @@
 /* ZSHXJ QUEST NAVIGATION V2 */
 /* 学生游戏入口：身份认证、章节导航、进度保存与个人成绩。 */
 import { cloudDescend } from "./transition.js?v=chapter-ui-4";
+import { mountStoryFeel } from "./story-feel.js";
 import {
   api, hasToken, setToken, clearToken, getAuthSnapshot, isAuthSnapshotCurrent,
   downloadCsv, asBase64,
@@ -30,6 +31,7 @@ import { mergeRevisionedProgress, StaleOperationError } from "./progress-read-gu
 import { renderAdmin, renderTeacher } from "./management.js";
 import { alertDialog, confirmDialog } from "./dialog.js";
 const root = document.getElementById("app");
+const storyFeel = mountStoryFeel(root);
 // Shared UI requests keep the existing app router and callbacks.
 window.addEventListener("zshxj:ui-home-request", () => showHome());
 window.addEventListener("zshxj:ui-settings-request", () => showSettings());
@@ -434,7 +436,19 @@ function showPlaceholder(title) {
   page(title, "placeholder"); el("p", "待开发", root); button("返回主界面", root, showHome);
 }
 function showSettings() {
-  page("设置", "settings"); el("p", "设置选项暂未开放。", root); button("返回主界面", root, showHome);
+  page("设置", "settings");
+  const panel = el("section", undefined, root);
+  panel.className = "story-feel-settings";
+  for (const [label, read, update] of [
+    ["玉锋光标", storyFeel.cursorEnabled, storyFeel.setCursor],
+  ]) {
+    const option = button(label, panel, () => {
+      update(!read());
+      option.setAttribute("aria-pressed", String(read()));
+    });
+    option.setAttribute("aria-pressed", String(read()));
+  }
+  button("返回主界面", root, showHome);
 }
 /* Map landmarks are image-relative points. 0..1 coordinates keep city
    buttons attached to the actual artwork at every zoom and viewport size. */

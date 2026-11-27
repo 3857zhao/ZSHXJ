@@ -147,6 +147,7 @@ export function createRoom({
   const stage = node('main', undefined, host);
   stage.className = 'room-stage' + (storyPreview ? ' room-stage--story-preview' : '') +
     (soloNarration ? ' room-stage--solo-narration' : '');
+  stage.setAttribute('data-visual-location', location.id);
   if (soloNarration && !document.querySelector('link[data-taosi-scene]')) {
     const css=document.createElement('link');css.rel='stylesheet';
     css.href='/taosi-scene.css?v=1';css.dataset.taosiScene='true';

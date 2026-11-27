@@ -69,6 +69,138 @@
   background:radial-gradient(ellipse,#feedb1a7 0,transparent 35%,#f5d88d85 46%,transparent 61%);
 }
 
+/* The target is centered on the map coordinate. The label rides beside it,
+   so longer names cannot shift the visible drop off its entrance. */
+#app.page--map{
+  --ink-grain:radial-gradient(ellipse at 30% 22%,#edaa8147,transparent 31%),
+             radial-gradient(ellipse at 67% 69%,#6c221b89,transparent 65%),
+             radial-gradient(ellipse at 40% 35%,#c34e36f3 12%,#a03526db 56%,#783427cf 82%,#542d25a1);
+}
+#app.page--map.map--world .scene-gate--world-location{
+  display:grid;place-items:center;width:36px;height:36px;min-width:36px;min-height:36px;
+}
+@media(pointer:coarse){
+  #app.page--map.map--world .scene-gate--world-location{width:44px;height:44px;min-width:44px;min-height:44px}
+}
+#app.page--map.map--world .scene-gate--world-location .scene-gate__label{
+  position:absolute;left:calc(50% + 10px);top:50%;transform:translateY(-50%);
+  padding:6px 4px;transition:color .23s,text-shadow .23s;
+}
+#app.page--map.map--world .scene-gate--world-location[data-label-side=left] .scene-gate__label{
+  left:auto;right:calc(50% + 10px);
+}
+#app.page--map .scene-gate--chapter-entry:is(:hover,:focus-visible,:active){background:transparent}
+#app.page--map .scene-gate:is(:hover,:focus-visible,:active){filter:none}
+#app.page--map:is(.map--world,.map--chapter) .scene-gate .scene-gate__dot{
+  --ink-size:13px;
+  display:block;width:var(--ink-size);height:var(--ink-size);flex:none;
+  padding:0;border:0!important;background:transparent!important;box-shadow:none!important;
+  pointer-events:none;
+}
+#app.page--map.map--chapter .scene-gate .scene-gate__dot{--ink-size:15px}
+#app.page--map:is(.map--world,.map--chapter) .scene-gate:is(.scene-gate--world-location,.scene-gate--chapter-entry) .scene-gate__dot::after{content:none}
+.scene-gate__ink{
+  position:absolute;inset:0;isolation:isolate;
+  border-radius:48% 53% 46% 54% / 55% 45% 54% 47%;
+  background:var(--ink-grain);
+  box-shadow:0 0 0 .55px #f3d9a598,0 1px 1.8px #39190f60,inset 0 -.8px 1.5px #481a204a;
+  transition:scale .25s cubic-bezier(.22,.7,.25,1),filter .22s,opacity .22s;
+}
+.scene-gate__ink::after{
+  content:"";position:absolute;inset:1px;border-radius:inherit;opacity:.55;
+  background:radial-gradient(circle at 33% 28%,#ffd0a68f .4px,transparent 1.15px),
+             radial-gradient(circle at 63% 37%,#f6b89199 .32px,transparent .95px),
+             radial-gradient(circle at 26% 71%,#461d17b8 .37px,transparent 1.15px),
+             radial-gradient(circle at 73% 73%,#541d1990 .42px,transparent 1.1px);
+}
+#app.page--map .scene-gate[data-cursor-unavailable] .scene-gate__ink{opacity:.68;filter:saturate(.74)}
+#app.page--map .scene-gate:not(.is-hover-suppressed):not([data-cursor-unavailable]):is(:hover,:focus-visible,.is-landmark-highlighted) .scene-gate__ink{
+  scale:1.12;filter:brightness(1.15) saturate(1.15);
+}
+#app.page--map .scene-gate:not(.is-hover-suppressed):not([data-cursor-unavailable]):is(:hover,:focus-visible,.is-landmark-highlighted) .scene-gate__dot::before{
+  content:"";position:absolute;inset:-5px;border-radius:49% 46% 53% 49%;
+  background:conic-gradient(from 12deg,#bf66429e 5%,#f4cf9690 21%,#a54430b6 45%,#ab57458a 64%,#f0ac7470 83%,#bf66429e);
+  mask:radial-gradient(ellipse,transparent 57%,#000 65%,#000 70%,transparent 79%);
+  opacity:.65;animation:cinnabar-bloom .68s cubic-bezier(.2,.67,.29,1) both;
+}
+#app.page--map .scene-gate.is-landmark-highlighted:not([data-cursor-unavailable]) .scene-gate__label{
+  color:#fff0d3;text-shadow:0 1px 2px #3a2017,0 0 7px #bc6e42a1;
+}
+#app.page--map .map-viewport.is-panning .scene-gate .scene-gate__dot::before{animation:none;opacity:0}
+@keyframes cinnabar-bloom{0%{scale:.56;opacity:.24}44%{scale:1.18;opacity:.86}100%{scale:1;opacity:.65}}
+.map-terrain,.map-terrain__patch,.map-terrain__cutout,
+.map-terrain__rim,.map-terrain__sweep{
+  position:absolute;inset:0;pointer-events:none;
+}
+.map-terrain{
+  z-index:1;
+  --terrain-surrounding-shade:.12;
+  --terrain-highlight-brightness:1.23;
+}
+#app.page--map.map--world .map-terrain{
+  --terrain-surrounding-shade:.16;
+  --terrain-highlight-brightness:1.28;
+}
+.map-terrain::before{
+  content:"";position:absolute;inset:0;pointer-events:none;background:#242820;
+  opacity:0;transition:opacity .39s cubic-bezier(.3,.12,.31,1);
+}
+.map-terrain:has(.is-visible.has-material)::before{
+  opacity:var(--terrain-surrounding-shade);transition-duration:.28s;
+}
+.map-terrain__patch{opacity:0;transition:opacity .37s cubic-bezier(.3,.12,.31,1)}
+.map-terrain__patch.is-visible{opacity:1;transition-duration:.28s}
+.map-terrain__patch:not(.has-material) :is(.map-terrain__cutout,.map-terrain__rim){visibility:hidden}
+.map-terrain__cutout{
+  mask:var(--terrain-body-mask) var(--terrain-mask-position)/var(--terrain-mask-size) no-repeat;
+  background-image:linear-gradient(136deg,#f2dfb927,#d99c811a 47%,#ac59461c),var(--terrain-image);
+  background-size:100% 100%;
+  filter:brightness(var(--terrain-highlight-brightness)) contrast(1.04) saturate(1.08);
+}
+.map-terrain__rim{
+  mask:var(--terrain-rim-mask) var(--terrain-mask-position)/var(--terrain-mask-size) no-repeat;
+  background:linear-gradient(127deg,#ffe6bd 5%,#f5d7a5 25%,#db9d81 50%,#f6d6aa 73%,#dba582);
+  opacity:.98;
+}
+.map-terrain__sweep{
+  left:var(--landmark-left);right:auto;width:var(--landmark-span);
+  background:linear-gradient(109deg,transparent 20%,#cb765e55 36%,#fff0d478 52%,#e7a48b38 60%,transparent 78%);
+  opacity:0;mix-blend-mode:screen;
+}
+.map-terrain__patch.is-visible .map-terrain__sweep{
+  animation:map-terrain-sweep .94s cubic-bezier(.25,.62,.34,1) both;
+}
+@keyframes map-terrain-sweep{
+  0%{transform:translateX(-56%);opacity:0}
+  36%,58%{opacity:.44}
+  100%{transform:translateX(54%);opacity:0}
+}
+.map-terrain__patch.is-locked .map-terrain__cutout{filter:brightness(1.15) saturate(.95)}
+.map-terrain__patch.is-locked .map-terrain__rim{opacity:.72}
+.map-terrain-labels{
+  position:absolute;inset:0;z-index:85;pointer-events:none;
+}
+#app.page--map:has(#map-task-panel:not([hidden])) .map-terrain-labels{visibility:hidden}
+.map-terrain__name{
+  position:absolute;pointer-events:none;opacity:0;transition:opacity .22s ease;
+  width:max-content;max-width:min(350px,calc(100vw - 30px));
+  text-align:center;color:#fff0d0;
+  text-shadow:0 1px 2px #26160ff7,0 0 5px #28170eee,0 2px 8px #2e1a12ca;
+  -webkit-text-stroke:.4px #3b251b;paint-order:stroke fill;
+}
+.map-terrain__name.is-visible{opacity:1}
+.map-terrain__name[hidden],.map-terrain__detail[hidden]{display:none}
+.map-terrain__title{
+  font:700 clamp(20px,2vw,29px)/1.22 var(--ui-seal-font);letter-spacing:.06em;
+}
+.map-terrain__detail{
+  margin-top:4px;color:#fff3da;
+  font:600 clamp(14px,1.1vw,17px)/1.42 var(--ui-text-font);letter-spacing:.03em;
+  text-wrap:balance;
+}
+.map-viewport.is-panning .map-terrain::before,
+.map-viewport.is-panning :is(.map-terrain__patch,.map-terrain__name){opacity:0;transition:none}
+
 
 .story-feel-settings{display:grid;gap:9px;width:min(100%,410px);margin-bottom:18px}
 .story-feel-settings button{margin:0;text-align:left;justify-content:space-between}
@@ -76,5 +208,9 @@
 .story-feel-settings button[aria-pressed=false]::after{content:"关闭";margin-inline-start:12px;opacity:.7}
 
 @media (prefers-reduced-motion: reduce){
-  #jade-game-pointer .cursor-svg *{animation:none!important;transition:none!important}
+  #jade-game-pointer .cursor-svg *,
+  #app.page--map .scene-gate .scene-gate__dot,
+  #app.page--map .scene-gate .scene-gate__label,.scene-gate__ink,
+  #app.page--map .scene-gate .scene-gate__dot::before,
+  .map-terrain::before,.map-terrain__patch,.map-terrain__sweep,.map-terrain__name{animation:none!important;transition:none!important}
 }

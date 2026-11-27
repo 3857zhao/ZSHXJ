@@ -7,7 +7,7 @@ import {
   downloadCsv, asBase64,
 } from "./api.js";
 import { createRoom } from "./room.js?v=chapter-ui-7";
-import { createPannableMap } from "./map-viewport.js";
+import { createPannableMap } from "./map-viewport.js?v=cinnabar-caption-clearance";
 import { mountActiveStoryLocators } from "./story-location-marker.js";
 import { getChapterOneRegion } from "./chapter-one-region-maps.js";
 import { resolveMengjinStageLocation, resolveMengjinDefaultLocation } from "./mengjin-stage-route.js";
@@ -640,7 +640,7 @@ function mountMapScene({type, source, width, height, marker, markers, back, back
   const markerList = Array.isArray(markers) ? markers : (marker ? [marker] : []);
   mapDispose = createPannableMap({
     host: root, imageUrl: source, width, height, alt: label,
-    focus, markers: markerList, contentBounds,
+    focus, markers: markerList, contentBounds, terrainHighlights: true,
   }).dispose;
   // The locator is a REAL image in the same panning coordinate space as the
   // map markers. Do not use ::before or alter the absolute-positioned buttons.

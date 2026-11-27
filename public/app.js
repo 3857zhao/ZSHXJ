@@ -8,7 +8,8 @@ import {
 } from "./api.js";
 import { createRoom } from "./room.js?v=chapter-ui-7";
 import { createPannableMap } from "./map-viewport.js?v=cinnabar-caption-clearance";
-import { mountActiveStoryLocators } from "./story-location-marker.js";
+import { mountActiveStoryLocators } from "./story-location-marker.js?v=cinnabar";
+import { mapStagePreview } from "./map-stage-preview.js";
 import { getChapterOneRegion } from "./chapter-one-region-maps.js";
 import { resolveMengjinStageLocation, resolveMengjinDefaultLocation } from "./mengjin-stage-route.js";
 import {enterRoomLocation, captureRoomLocationPosition} from "./room-location-position.js";
@@ -638,13 +639,23 @@ function mountMapScene({type, source, width, height, marker, markers, back, back
   }
 
   const markerList = Array.isArray(markers) ? markers : (marker ? [marker] : []);
-  mapDispose = createPannableMap({
+  const camera = createPannableMap({
     host: root, imageUrl: source, width, height, alt: label,
     focus, markers: markerList, contentBounds, terrainHighlights: true,
-  }).dispose;
-  // The locator is a REAL image in the same panning coordinate space as the
-  // map markers. Do not use ::before or alter the absolute-positioned buttons.
+  });
+  mapDispose = camera.dispose;
   mountActiveStoryLocators(root, markerList);
+  const currentMarker = markerList.find(item => item.currentLocator);
+  if (currentMarker) {
+    primeSceneArt(currentMarker.previewArt);
+    const activeLocation = hudChapter?.locations?.find(item =>
+      item.id === resolveMengjinDefaultLocation(hudState));
+    const control = button('定位当前关卡', mapTaskBody, () => camera.focusMarker(currentMarker.id));
+    control.className = 'room-map-taskbar-locate';
+    control.title = '将地图镜头移到当前关卡';
+    control.setAttribute('aria-label', `定位当前关卡：${activeLocation?.roomTitle ||
+      activeLocation?.name || currentMarker.label}`);
+  }
 }
 
 function regionIdForChapterOneLocation(locationId) {
@@ -685,41 +696,61 @@ function activeSpotIdForRegion(regionId, locationId) {
   return 'mengjin-river-gate';
 }
 function showMap() {
-  const worldMarkers = WORLD_MAP_SITES.map((site) => ({
-    ...site,
-    visual: 'circle-label',
-    className: 'scene-gate--world-location',
-    ariaLabel: `地点：${site.label}`,
-    onActivate: (trigger) => {
-      const region = getChapterOneRegion(site.id);
-      if (region) {
-        primeSceneArt(region.imageUrl);
-        // Only ten authored first-chapter regions have map assets. Displaying a
-        // region does not claim that its story hotspots have been published.
-        cloudDescend(() => showChapterMap('ch1', region.id), {
-          exit: {el: () => document.querySelector('.map-camera-scene'),
-            origin: worldMapTransformOrigin(site), to: 1.42},
-          fade: () => [...document.querySelectorAll('.scene-gate')],
-          enter: {el: () => document.querySelector('.map-camera-scene')},
-        });
-        return;
+  const currentRegion = activeChapterOneRegionId();
+  const chapter = chapters.find(item => item.id === 'ch1');
+  const state = chapterState('ch1');
+  const worldMarkers = WORLD_MAP_SITES.map(site => {
+    const region = getChapterOneRegion(site.id);
+    let preview = null;
+    if (region?.hotspots?.length) {
+      if (site.id === currentRegion) {
+        preview = mapStagePreview(chapter, state, resolveMengjinDefaultLocation(state));
+      } else {
+        const stages = region.hotspots.map(spot =>
+          mapStagePreview(chapter, state, resolveMengjinStageLocation(chapter, state, spot))).filter(Boolean);
+        preview = stages.find(stage => !stage.locked) || stages[0];
       }
-      // An unfinished location never remains selected after click/tap.
-      // On desktop, suppress :hover until the pointer leaves the button,
-      // then restore normal hover. On touch, :active ends on release.
-      if (trigger && !trigger.classList.contains('is-hover-suppressed')) {
-        trigger.classList.add('is-hover-suppressed');
-        const restoreHover = () => {
-          trigger.classList.remove('is-hover-suppressed');
-          trigger.removeEventListener('pointerleave', restoreHover);
-          trigger.removeEventListener('focus', restoreHover);
-        };
-        trigger.addEventListener('pointerleave', restoreHover);
-        trigger.addEventListener('focus', restoreHover);
-      }
-      trigger?.blur?.();
-    },
-  }));
+    }
+    return {
+      ...site,
+      visual: 'circle-label',
+      className: 'scene-gate--world-location',
+      currentLocator: site.id === currentRegion,
+      cursorUnavailable: !region,
+      preview,
+      previewArt: region?.imageUrl,
+      onPreview: () => primeSceneArt(region?.imageUrl),
+      ariaLabel: `地点：${site.label}`,
+      onActivate: (trigger) => {
+        if (region) {
+          primeSceneArt(region.imageUrl);
+          // Only ten authored first-chapter regions have map assets. Displaying a
+          // region does not claim that its story hotspots have been published.
+          cloudDescend(() => showChapterMap('ch1', region.id), {
+            exit: {el: () => document.querySelector('.map-camera-scene'),
+              origin: worldMapTransformOrigin(site), to: 1.42},
+            fade: () => [...document.querySelectorAll('.scene-gate')],
+            enter: {el: () => document.querySelector('.map-camera-scene')},
+          });
+          return;
+        }
+        // An unfinished location never remains selected after click/tap.
+        // On desktop, suppress :hover until the pointer leaves the button,
+        // then restore normal hover. On touch, :active ends on release.
+        if (trigger && !trigger.classList.contains('is-hover-suppressed')) {
+          trigger.classList.add('is-hover-suppressed');
+          const restoreHover = () => {
+            trigger.classList.remove('is-hover-suppressed');
+            trigger.removeEventListener('pointerleave', restoreHover);
+            trigger.removeEventListener('focus', restoreHover);
+          };
+          trigger.addEventListener('pointerleave', restoreHover);
+          trigger.addEventListener('focus', restoreHover);
+        }
+        trigger?.blur?.();
+      },
+    };
+  });
   mountMapScene({
     type: 'world', source: '/assets/scenes/world-map-grand.png',
     width: WORLD_MAP_IMAGE_SIZE.width, height: WORLD_MAP_IMAGE_SIZE.height,
@@ -790,8 +821,13 @@ function showChapterMap(chapterId, regionId = 'mengjin') {
       });
     } finally { openingSpot = false; }
   }
+  const activeRegion = activeChapterOneRegionId();
+  const activeSpot = activeRegion === region.id
+    ? activeSpotIdForRegion(region.id, resolveMengjinDefaultLocation(chapterState(chapterId))) : null;
+  const mapState = chapterState(chapterId);
   const markers = (region.hotspots || []).map((spot, index) => {
-    const currentRoom = resolveMengjinStageLocation(chapter, chapterState(chapterId), spot);
+    const currentRoom = resolveMengjinStageLocation(chapter, mapState, spot);
+    const previewArt = chapter.locations?.find(location => location.id === currentRoom)?.background;
     const night = spot.id === 'mengjin-river-gate' &&
       currentRoom === 'mengjin-diviner-residence';
     const yanwei = spot.id === 'yanwei-workshop-dot';
@@ -799,19 +835,27 @@ function showChapterMap(chapterId, regionId = 'mengjin') {
     const yanweiNight = yanwei && currentRoom === 'yanwei-riverside-night';
     const taosi = spot.id === 'taosi-old-academy-dot';
     const taosiOpen = taosi && chapterState(chapterId)?.tasks?.side?.['mengjin-school-lower']?.status === 'submitted';
+    const taosiName = currentRoom === 'taosi-old-academy-night' ? '夜制与非' :
+      currentRoom === 'taosi-old-academy-return' ? '重归旧学舍' : '子时算稿';
     const school = spot.id === 'mengjin-inner-court';
     const schoolOpen = school && chapterState(chapterId)?.tasks?.side?.['mengjin-diviner-mainline']?.status === 'submitted';
     return {
       id: spot.id || `${region.id}-spot-${index + 1}`,
       x: spot.x, y: spot.y,
       visual: 'circle-dot', className: 'scene-gate--chapter-entry',
+      currentLocator: spot.id === activeSpot,
+      preview: mapStagePreview(chapter, mapState, currentRoom),
+      previewArt,
+      onPreview: () => primeSceneArt(previewArt),
+      cursorUnavailable: !spot.locationId || (yanwei && !yanweiOpen) ||
+        (taosi && !taosiOpen) || (school && !schoolOpen),
       label: yanwei ? (!yanweiOpen ? '嫣沩 · 水畔工坊（陶寺后开放）' : yanweiNight ? '嫣沩 · 水畔工坊（夜）' : '嫣沩 · 水畔工坊（日）') :
-        taosi ? (taosiOpen ? '陶寺 · 器派旧学舍' : '器派旧学舍（孟津学舍后开放）') :
+        taosi ? (taosiOpen ? `陶寺 · ${taosiName}` : '器派旧学舍（孟津学舍后开放）') :
         night ? '河门 · 贞人居所（夜）' : school ?
         (schoolOpen ? '内城 · 授业学舍' : '内城 · 授业学舍（夜访后开放）') :
         spot.label || `${region.title}入口`,
       ariaLabel: yanwei ? (!yanweiOpen ? '请先完成陶寺算稿前三页' : yanweiNight ? '进入嫣沩夜景·子时第五与六关' : '进入嫣沩日景·子时第四关') :
-        taosi ? (taosiOpen ? '进入陶寺器派旧学舍·子时算稿' : '请先完成孟津学舍的知识交接') :
+        taosi ? (taosiOpen ? `进入陶寺器派旧学舍 · ${taosiName}` : '请先完成孟津学舍的知识交接') :
         night ? '进入孟津贞人居所·第二场夜景' : school ?
         (schoolOpen ? '进入孟津授业学舍' : '授业学舍尚未解锁，请先完成夜访贞人') :
         spot.ariaLabel || `${region.title}剧情入口`,

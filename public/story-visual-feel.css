@@ -128,6 +128,43 @@
 }
 #app.page--map .map-viewport.is-panning .scene-gate .scene-gate__dot::before{animation:none;opacity:0}
 @keyframes cinnabar-bloom{0%{scale:.56;opacity:.24}44%{scale:1.18;opacity:.86}100%{scale:1;opacity:.65}}
+#app.page--map .scene-gate.has-story-location-ornament{z-index:23}
+#app.page--map .scene-gate.has-story-location-ornament .scene-gate__ink{
+  box-shadow:0 0 0 1px #f5dca6,0 0 0 3px #953624aa,0 2px 5px #34150f86;
+}
+#app.page--map .story-location-ornament{
+  display:grid;place-items:center;position:absolute;left:50%;bottom:calc(100% + 11px);z-index:3;
+  width:29px;height:29px;transform:translateX(-50%) rotate(-7deg);pointer-events:none;user-select:none;
+  color:#fff0cd;background:var(--ink-grain);border:1px solid #eac386;
+  border-radius:2px 3px 2px 4px;box-shadow:0 2px 6px #39190e76,inset 0 0 0 1px #69261dc9;
+  font:700 18px/1 var(--font-heading);letter-spacing:0;text-shadow:0 1px 2px #592318;
+  animation:story-locator-float 3.4s ease-in-out infinite;
+}
+.story-location-ornament::before{
+  content:"";position:absolute;inset:2px;border:.6px solid #f0c594b3;border-radius:inherit;
+}
+.story-location-ornament::after{
+  content:"";position:absolute;top:calc(100% + 2px);left:50%;width:5px;height:5px;
+  transform:translateX(-50%) rotate(45deg);
+  background:#ae4a34;border-right:.7px solid #ebc592;border-bottom:.7px solid #ebc592;
+}
+@keyframes story-locator-float{0%,100%{translate:0 0}50%{translate:0 -4px}}
+#app.page--map .room-map-taskbar-locate{
+  align-self:flex-start;position:relative;min-height:27px;margin:0;padding:2px 4px 2px 17px;
+  border:0;border-radius:0;background:transparent;box-shadow:none;
+  text-align:left;cursor:pointer;color:#e1b37d;
+  font:600 clamp(12px,1vw,15px)/1.45 var(--ui-text-font);letter-spacing:.045em;
+}
+#app.page--map .room-map-taskbar-locate::before{
+  content:"";position:absolute;width:8px;height:8px;left:0;top:50%;transform:translateY(-50%);
+  border:1px solid #b18857;border-radius:50%;background:radial-gradient(circle,#d6ab73 28%,transparent 40%);
+}
+#app.page--map .room-map-taskbar-locate:is(:hover,:focus-visible){
+  background:transparent;box-shadow:none;color:#ffe1ae!important;text-decoration:underline;text-underline-offset:3px;
+}
+#app.page--map .room-map-taskbar-locate:focus-visible{outline:1px solid #e1b37d;outline-offset:2px}
+#app.page--map:has(#map-task-panel:not([hidden])) .room-map-taskbar-locate{visibility:hidden}
+
 .map-terrain,.map-terrain__patch,.map-terrain__cutout,
 .map-terrain__rim,.map-terrain__sweep{
   position:absolute;inset:0;pointer-events:none;
@@ -211,6 +248,7 @@
   #jade-game-pointer .cursor-svg *,
   #app.page--map .scene-gate .scene-gate__dot,
   #app.page--map .scene-gate .scene-gate__label,.scene-gate__ink,
+  #app.page--map .story-location-ornament,
   #app.page--map .scene-gate .scene-gate__dot::before,
   .map-terrain::before,.map-terrain__patch,.map-terrain__sweep,.map-terrain__name{animation:none!important;transition:none!important}
 }

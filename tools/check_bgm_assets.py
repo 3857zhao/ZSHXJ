@@ -6,11 +6,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSET_DIR = ROOT / "public" / "assets" / "audio" / "bgm"
-PHASE_ONE = {
-    "jieyuan-zhiyi", "jinshan-he", "zhen-jing", "xi-jing-shi",
-    "qiao-zhu-ba-fang", "lai-zhe-ke-zhui", "ji-rang-ge", "can-juan",
-    "shou-ju-wei-yi", "du-guan-shan", "jiang-jin-jiu", "xiang-feng-shi-yu",
-}
 
 
 def main():
@@ -27,7 +22,7 @@ def main():
     print(f"missing files: {len(missing)}")
     for track_id in missing:
         print(f"- {track_id}: {track_id}.mp3")
-    if args.strict and PHASE_ONE.intersection(missing):
+    if args.strict and missing:
         return 1
     return 0
 

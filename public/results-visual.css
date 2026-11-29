@@ -1,0 +1,157 @@
+/* 成绩界面：凤鸟背景上直接排版成绩文字，保留真实成绩接口。
+   仅顶栏与排行共用，排行榜装饰底板在独立样式表中实现。 */
+/* 个人成绩 / 排行榜：仅负责当前仍存在的节点。
+   复用 assets/quests/go-button.png 作为导航按钮纹样；
+   不创建旧标题、页内装饰标题、信息栏或底部返回按钮。 */
+body:has(#app.page--scores) {
+  background-color:#ecddc3;
+  background-image:url("/assets/results/phoenix-background.png");
+  background-size:cover;
+  background-position:center;
+  background-repeat:no-repeat;
+  background-attachment:fixed;
+}
+#app:is(.page--scores,.page--leaderboard) {
+  box-sizing:border-box;
+  width:100%;max-width:none;min-height:0;height:100dvh;
+  margin:0;padding:0 clamp(12px,2.4vw,40px) clamp(10px,1.8vh,24px);
+  display:flex;flex-direction:column;align-items:center;gap:0;
+  overflow:hidden;isolation:isolate;
+  color:#67472f;
+}
+#app:is(.page--scores,.page--leaderboard) .results-header {
+  position:relative;flex:none;width:min(1510px,100%);
+  height:clamp(86px,12vh,128px);
+  display:flex;align-items:center;justify-content:center;
+  padding:0; margin:0;
+}
+#app:is(.page--scores,.page--leaderboard) .results-page-title {
+  margin:0; padding:0;
+  color:#714329;
+  font:650 clamp(30px,3.2vw,51px)/1.25 var(--font-display);
+  letter-spacing:.25em;text-indent:.25em;
+  text-align:center;white-space:nowrap;
+}
+#app:is(.page--scores,.page--leaderboard) .results-header-actions {
+  position:absolute;z-index:4;left:0;top:50%;transform:translateY(-50%);
+  display:flex;align-items:center;gap:clamp(6px,.8vw,12px);
+  margin:0;padding:0;
+}
+#app:is(.page--scores,.page--leaderboard) button.results-header-button {
+  flex:none;
+  box-sizing:border-box;
+  width:clamp(78px,7.6vw,112px);height:clamp(31px,3.2vw,39px);
+  min-height:0;margin:0;padding:0 7px 2px;
+  border:0;border-radius:0;box-shadow:none;
+  background:url("/assets/quests/go-button.png") center/100% 100% no-repeat;
+  color:#61432d;
+  font:600 clamp(12px,1vw,15px)/1 var(--font-heading);
+  letter-spacing:.1em;
+  transform:none;transition:filter .15s ease;
+}
+#app:is(.page--scores,.page--leaderboard) button.results-header-button:is(:hover,:focus-visible) {
+  background:url("/assets/quests/go-button.png") center/100% 100% no-repeat;
+  filter:brightness(1.09);transform:none;letter-spacing:.1em;
+  outline-offset:1px;
+}
+/* 成绩不使用任何内层底板：内容直接浮在整幅凤鸟纹背景上。
+   滚动只发生在文本表格区域，外层不产生新的色块。 */
+#app.page--scores .scores-content {
+  box-sizing:border-box;
+  flex:1 1 auto;
+  width:min(1510px,100%);
+  min-width:0;
+  min-height:0;
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  margin:0 auto;
+  padding:clamp(88px,18vh,176px) clamp(9px,3.6vw,46px) clamp(14px,3vh,38px);
+  background:none;
+  border:0;
+  box-shadow:none;
+}
+/* Native scroll region without a parchment panel. */
+#app.page--scores .scores-scroll {
+  flex:1 1 auto;min-width:0;min-height:0;overflow:auto;
+  scrollbar-width:thin;scrollbar-color:#bd8e60 rgba(196,143,91,.12);
+  overscroll-behavior:contain;outline:none;
+}
+#app.page--scores .scores-scroll:focus-visible {
+  outline:1px dashed #a77347;outline-offset:2px;
+}
+#app.page--scores .scores-scroll::-webkit-scrollbar {width:7px;height:7px;}
+#app.page--scores .scores-scroll::-webkit-scrollbar-thumb {
+  border-radius:12px;background:rgba(169,107,62,.6);
+}
+#app.page--scores .scores-scroll table {
+  width:100%;min-width:860px;margin:0;
+  border-collapse:separate;border-spacing:0;
+  color:#4e3322;background:transparent;
+  font:500 clamp(13px,1vw,16px)/1.5 var(--font-body);
+  font-variant-numeric:tabular-nums;
+}
+#app.page--scores .scores-scroll th {
+  position:sticky;top:0;z-index:3;
+  padding:13px clamp(8px,1vw,17px);
+  border-bottom:1px solid rgba(100,66,39,.34);
+  background:transparent;color:#482f20;
+  font:600 clamp(12px,1vw,16px)/1.45 var(--font-heading);
+  letter-spacing:.05em;text-align:left;
+}
+#app.page--scores .scores-scroll td {
+  padding:13px clamp(8px,1vw,17px);
+  border-bottom:1px solid rgba(100,66,39,.24);
+  vertical-align:middle;white-space:nowrap;background:transparent;
+}
+#app.page--scores .scores-scroll thead,
+#app.page--scores .scores-scroll thead tr,
+#app.page--scores .scores-scroll tbody tr {background:transparent;}
+#app.page--scores .scores-scroll tbody tr:hover {color:#3d2618;}
+#app.page--scores .scores-scroll .number-cell {text-align:right;}
+#app.page--scores .scores-empty {
+  margin:12px 0;padding:20px 10px;
+  color:#4c3222;font:600 clamp(16px,1.25vw,20px)/1.6 var(--font-body);text-align:center;
+}
+@media(max-width:760px)  {
+  body:has(#app.page--scores) {
+    background-position:53% center;background-attachment:scroll;
+  }
+  #app:is(.page--scores,.page--leaderboard) {
+    padding:0 7px 9px;
+  }
+  #app:is(.page--scores,.page--leaderboard) .results-header {
+    height:116px;
+    align-items:flex-start;padding-top:13px;
+  }
+  #app:is(.page--scores,.page--leaderboard) .results-page-title {
+    font-size:clamp(28px,6vw,38px);letter-spacing:.24em;
+  }
+  #app:is(.page--scores,.page--leaderboard) .results-header-actions {
+    top:auto;bottom:13px;left:7px;transform:none;gap:8px;
+  }
+  #app:is(.page--scores,.page--leaderboard) button.results-header-button {
+    width:83px;height:31px;font-size:12px;
+  }
+  #app.page--scores .scores-content {
+    padding:clamp(54px,13vh,124px) clamp(9px,3vw,18px) 16px;
+  }
+
+
+  #app.page--scores .scores-scroll table {min-width:810px;font-size:13px;}
+  #app.page--scores .scores-scroll th,
+  #app.page--scores .scores-scroll td {padding:11px 10px;}
+}
+@media(max-height:520px)  {
+  #app:is(.page--scores,.page--leaderboard) .results-header {
+    height:70px;padding-top:10px;
+  }
+  #app:is(.page--scores,.page--leaderboard) .results-page-title {font-size:26px;}
+  #app:is(.page--scores,.page--leaderboard) .results-header-actions {
+    top:22px;bottom:auto;left:0;transform:none;
+  }
+  #app:is(.page--scores,.page--leaderboard) button.results-header-button {
+    width:75px;height:28px;font-size:11px;
+  }
+  #app.page--scores .scores-content {padding-top:6px;padding-bottom:8px;}
+}

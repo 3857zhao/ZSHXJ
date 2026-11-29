@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+game.sqlite3
+game.sqlite3-shm
+game.sqlite3-wal
+.DS_Store
+
+# The test.sqlite3 fixture is intentionally versioned; ignore its sidecars only.
+test.sqlite3-shm
+test.sqlite3-wal
+
+# 用户自行提供的配乐及施工备份不纳入版本库。
+public/assets/audio/bgm/*.mp3
+public/assets/audio/bgm/*.ogg
+*.bak-*-bgm*

@@ -1,0 +1,1449 @@
+/* ZSHXJ QUEST NAVIGATION V2 */
+/* 学生游戏入口：身份认证、章节导航、进度保存与个人成绩。 */
+import { cloudDescend, primeSceneArt } from "./transition.js?v=glide-2";
+import { mountStoryFeel } from "./story-feel.js";
+import {
+  api, hasToken, setToken, clearToken, getAuthSnapshot, isAuthSnapshotCurrent,
+  downloadCsv, asBase64,
+} from "./api.js";
+import { createRoom } from "./room.js?v=chapter-ui-7-c038-3";
+import { createPannableMap } from "./map-viewport.js?v=cinnabar-caption-clearance";
+import { mountActiveStoryLocators } from "./story-location-marker.js?v=cinnabar";
+import { mapStagePreview } from "./map-stage-preview.js";
+import { getChapterOneRegion } from "./chapter-one-region-maps.js";
+import { resolveMengjinStageLocation, resolveMengjinDefaultLocation } from "./mengjin-stage-route.js";
+import {enterRoomLocation, captureRoomLocationPosition} from "./room-location-position.js";
+import { WORLD_MAP_SITES, WORLD_MAP_INITIAL_FOCUS,
+  WORLD_MAP_IMAGE_SIZE, WORLD_MAP_DRAG_BOUNDS,
+  worldMapTransformOrigin } from "./world-map-sites.js";
+import { mountNavigationPath } from "./navigation-path.js?v=chapter-ui-5";
+import { normalizeQuestCollection, changeQuestStatus,
+         questPrerequisitesSatisfied } from "./task-model.js";
+import {sceneConfig,sceneHint} from './quest-scene.js';
+import {visibleTaskEntries, selectVisibleTaskKey} from './story-task-presentation.js';
+import {questBookPlainTitle,questBookDisplayTitle,questBookDescription,questBookCurrentKey,renderQuestBookGroups} from './quest-book-display.js?v=chapter-ui-7';
+import {syncFlowOfficialPass} from './quest-flow.js';
+import {resolveQuestDestination} from './quest-navigation.js';
+import {reviewScenesAtSpot} from './story-spot-review.js';
+import {makeQuestReturnContext, readQuestReturnContext,
+        resolveReturnLocation} from './quest-return-context.js';
+import { createProgressSaveQueue, SessionChangedError } from "./progress-save-queue.js";
+import { mergeRevisionedProgress, StaleOperationError } from "./progress-read-guard.js";
+import { renderAdmin, renderTeacher } from "./management.js";
+import { alertDialog, confirmDialog } from "./dialog.js";
+const root = document.getElementById("app");
+const storyFeel = mountStoryFeel(root);
+// Shared UI requests keep the existing app router and callbacks.
+window.addEventListener("zshxj:ui-home-request", () => showHome());
+window.addEventListener("zshxj:ui-settings-request", () => showSettings());
+
+let me = null;
+let chapters = [];
+let characters = {};
+let roomDispose = null;
+let mapDispose = null;
+let activePlugin = null;
+const saved = new Map();
+let gameProfile = { balance: 0, inventory: {} };
+// Every page replacement invalidates asynchronous work started by older pages.
+let viewGeneration = 0;
+// A pending route request must not invalidate the page currently on screen.
+let navigationGeneration = 0;
+function beginNavigation() {
+  return {request:++navigationGeneration, view:viewGeneration};
+}
+function stillNavigating(navigation, session) {
+  return navigation.request === navigationGeneration &&
+    navigation.view === viewGeneration && isAuthSnapshotCurrent(session);
+}
+// Overlapping progress reads must not let the oldest response win.
+let gameLoadGeneration = 0;
+let savedWriteGeneration = 0;
+const stillOnView = (generation, session) =>
+  viewGeneration === generation && isAuthSnapshotCurrent(session);
+
+function cleanupPlugin() {
+  const active = activePlugin;
+  if (!active) return;
+  activePlugin = null;
+  active.controller.abort();
+  if (active.dispose) {
+    try { active.dispose(); } catch (error) {
+      console.error("章节清理失败：", error);
+    }
+  }
+}
+const progressQueue = createProgressSaveQueue({
+  getSession:getAuthSnapshot,
+  isCurrentSession:isAuthSnapshotCurrent,
+  getProgress:chapterId => saved.get(chapterId),
+  setProgress:(chapterId, progress) => {
+    saved.set(chapterId, progress);
+    savedWriteGeneration += 1;
+  },
+  sendProgress:(chapterId, payload, authToken) =>
+    api("PUT", `/api/progress/${encodeURIComponent(chapterId)}`, payload, {authToken}),
+  copy,
+});
+function el(tag, text, parent) {
+  const item = document.createElement(tag);
+  if (text !== undefined) item.textContent = text;
+  if (parent) parent.append(item);
+  return item;
+}
+function button(label, parent, onClick) {
+  const item = el("button", label, parent);
+  item.type = "button";
+  if (/^(删除|停用|归档|移出)/.test(label)) item.className = "button--danger";
+  item.addEventListener("click", async () => {
+    item.disabled = true;
+    try { await onClick(); } catch (error) { await showError(error); }
+    finally { item.disabled = false; }
+  });
+  return item;
+}
+function textField(parent, title, type = "text", required = true) {
+  const label = el("label", title + "：", parent);
+  const field = el("input", undefined, label);
+  field.type = type;
+  field.required = required;
+  if (type === "password") {
+    field.minLength = 8;
+    field.maxLength = 128;
+  }
+  return field;
+}
+function page(title, skin = "general") {
+  viewGeneration += 1;
+  navigationGeneration += 1; // invalidate pending routes when page truly changes
+  cleanupPlugin();
+  if (roomDispose) { roomDispose(); roomDispose = null; }
+  if (mapDispose) { mapDispose(); mapDispose = null; }
+  root.replaceChildren();
+  // Only add presentation classes; preserve DOM order and existing behavior.
+  root.className = `page page--${skin}`;
+  if (skin === "scores" || skin === "leaderboard") return root;
+  const heading = el("h2", title, root);
+  heading.className = "page-title";
+  if (!["landing", "auth", "home", "placeholder", "settings"].includes(skin)) {
+    const brand = el("button", "铸算 · 华夏纪", heading);
+    brand.type = "button";
+    brand.className = "brand-link";
+    brand.title = "返回主界面";
+    brand.addEventListener("click", () => {
+      // Formal circuit editor can veto accidental navigation with unsaved work.
+      if (activePlugin?.canLeave && !activePlugin.canLeave()) return;
+      showHome();
+    });
+    if (heading.firstChild) heading.insertBefore(brand, heading.firstChild);
+  }
+  return root;
+}
+function copy(item) { return JSON.parse(JSON.stringify(item)); }
+async function showError(error) {
+  // A queued operation invalidated by logout belongs to an obsolete screen.
+  if (error?.code === "SESSION_CHANGED" || error?.code === "STALE_OPERATION") return;
+  if (error.code === "REVISION_CONFLICT") {
+    await alertDialog("存档版本冲突：另一页面更新了存档。请刷新页面后重试。");
+  } else if (error.code === "PASSWORD_SETUP_REQUIRED") {
+    clearToken();
+    me = null;
+    showAuth();
+  } else {
+    await alertDialog(error.message || "操作失败");
+  }
+}
+function requireChapter(id) {
+  const found = chapters.find((item) => item.id === id);
+  if (!found) throw new Error("章节不存在");
+  return found;
+}
+async function loadGame() {
+  const session = getAuthSnapshot();
+  const role = me?.role;
+  const readGeneration = ++gameLoadGeneration;
+  const writtenBeforeRead = savedWriteGeneration;
+  // Teachers need chapter titles for instructional filters, not personal progress.
+  if (role === "admin") {
+    chapters = [];
+    saved.clear();
+    return;
+  }
+  const boundGet = path => api("GET", path, undefined, {authToken:session.token});
+  let chapterReply, progressReply, profileReply, characterReply, storyReply;
+  try {
+    [chapterReply, progressReply, profileReply, characterReply, storyReply] = await Promise.all([
+      boundGet("/api/chapters"),
+      role === "student" ? boundGet("/api/progress") : Promise.resolve({ progress: [] }),
+      role === "student" ? boundGet("/api/game/profile").catch(() => ({ balance: 0, inventory: {} })) : Promise.resolve({ balance: 0, inventory: {} }),
+      boundGet("/story/characters.json"),
+      boundGet("/story/ch1.json"),
+    ]);
+  } catch (error) {
+    if (!isAuthSnapshotCurrent(session)) throw new SessionChangedError();
+    if (readGeneration !== gameLoadGeneration) throw new StaleOperationError();
+    throw error;
+  }
+  // A previous account's delayed GET results must never clear/replace the
+  // currently logged-in account's chapter, wallet or progress data.
+  if (!isAuthSnapshotCurrent(session)) throw new SessionChangedError();
+  // A GET may finish while an earlier PUT is still queued or in flight.
+  // Let already queued writes finish before reconciling the response.
+  await progressQueue.whenIdle(null, session);
+  if (!isAuthSnapshotCurrent(session)) throw new SessionChangedError();
+  // A slower previous load must not publish after a more recent load.
+  if (readGeneration !== gameLoadGeneration) throw new StaleOperationError();
+  // Static chapter content joins the original room route; no server reload or
+  // alternate preview is required. Authored server dialogues take precedence.
+  const locations = new Map(storyReply.locations.map(item => [item.id, item]));
+  chapters = chapterReply.chapters.map(chapter => {
+    if (chapter.id !== storyReply.chapterId) return chapter;
+    const configured = {...chapter, questTargets: chapter.questTargets ?? storyReply.questTargets ?? {}};
+    if (chapter.dialogues?.length) return configured;
+    return {...configured, dialogues: storyReply.dialogues,
+      locations: (chapter.locations || []).map(location => ({...location, ...locations.get(location.id)}))};
+  });
+  characters = Object.fromEntries([
+    ...storyReply.characters, ...(characterReply.characters || []),
+  ].map(item => [item.id, item]));
+  // A score or quest save made while the GET was pending may also update
+  // profile/rewards. Do not overwrite newer profile data with an older GET.
+  if (savedWriteGeneration === writtenBeforeRead) gameProfile = profileReply;
+  mergeRevisionedProgress(saved, progressReply.progress);
+}
+function defaultState(chapterId) {
+  return {
+    schemaVersion: 2,
+    roomId: `${chapterId}-room`,
+    position: { x: 180 },
+    inventory: [],
+    dialogues: [],
+    tasks: normalizeQuestCollection(null, chapters.find(item => item.id === chapterId)?.quests),
+    flags: {},
+    circuits: {},
+    code: "",
+  };
+}
+function saveChapter(chapterId, state, checkpoint, ownerSession = getAuthSnapshot()) {
+  // A room/editor passes the session captured when it was created. A delayed
+  // callback from A cannot turn into a new B write just by starting late.
+  return progressQueue.save(chapterId, state, checkpoint, ownerSession);
+}
+/** 进入屏只负责视觉和导航；不参与账号认证。 */
+function showLanding() {
+  page("铸算 · 华夏纪", "landing");
+  const enter = button("点击进入游戏", root, () => {
+    if (me) showHome();
+    else showAuth("login");
+  });
+  enter.className = "landing-enter";
+}
+function showAuth(mode = "login") {
+  page(mode === "login" ? "登录" : "注册", "auth");
+  root.setAttribute("data-auth-mode", mode);
+  const form = el("form", undefined, root);
+  const account = textField(form, "账号");
+  account.minLength = 3;
+  account.maxLength = 32;
+  account.autocomplete = "username";
+  const password = textField(form, "密码", "password");
+  password.autocomplete = mode === "register" ? "new-password" : "current-password";
+  if (mode === "login") password.required = false;
+  const name = mode === "register" ? textField(form, "姓名/显示名") : null;
+  if (name) name.maxLength = 40;
+  const submit = el("button", mode === "register" ? "注册" : "登录", form);
+  submit.type = "submit";
+  const message = el("p", "", root);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const authView = viewGeneration;
+    submit.disabled = true;
+    try {
+      const path = mode === "register" ? "/api/auth/register" : "/api/auth/login";
+      const body = { username: account.value, password: password.value };
+      if (name) body.displayName = name.value;
+      const reply = await api("POST", path, body);
+      if (viewGeneration !== authView) return;
+      if (reply.setupRequired) {
+        showSetupPassword(reply.setupToken, reply.username);
+        return;
+      }
+      setToken(reply.token);
+      progressQueue.invalidatePending();
+      me = reply.user;
+      const loginSession = getAuthSnapshot();
+      await loadGame();
+      if (!stillOnView(authView, loginSession)) return;
+      showHome();
+    } catch (error) {
+      if (viewGeneration === authView &&
+          !['SESSION_CHANGED', 'STALE_OPERATION'].includes(error?.code)) {
+        message.textContent = error.message;
+      }
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  const actions = el("nav", undefined, root);
+  actions.className = "auth-secondary-actions";
+  actions.setAttribute("aria-label", "账号操作");
+  button(mode === "login" ? "注册" : "返回登录", actions, () => {
+    showAuth(mode === "login" ? "register" : "login");
+  });
+  if (mode === "login") button("返回", actions, showLanding);
+  if (mode === "register") {
+    el("p", "此处为自主练习账号注册。班级学生账号由教师批量导入。", root);
+  } else {
+    el("p", "班级学生首次登录或教师重置后：只填写10位学号，密码留空，登录后设置新密码。", root);
+  }
+}
+function showSetupPassword(setupToken, username) {
+  page("学生设置登录密码", "auth");
+  root.setAttribute("data-auth-mode", "setup");
+  el("p", `学号：${username}。不需要输入旧密码。`, root);
+  const form = el("form", undefined, root);
+  const newPassword = textField(form, "新密码", "password");
+  newPassword.autocomplete = "new-password";
+  const repeat = textField(form, "确认新密码", "password");
+  repeat.autocomplete = "new-password";
+  const submit = el("button", "设置并进入游戏", form);
+  submit.type = "submit";
+  const message = el("p", "", root);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const authView = viewGeneration;
+    if (newPassword.value !== repeat.value) {
+      message.textContent = "两次输入的密码不一致";
+      return;
+    }
+    submit.disabled = true;
+    try {
+      const reply = await api("POST", "/api/auth/setup-password", {
+        setupToken, newPassword: newPassword.value,
+      });
+      if (viewGeneration !== authView) return;
+      setToken(reply.token);
+      progressQueue.invalidatePending();
+      me = reply.user;
+      const loginSession = getAuthSnapshot();
+      await loadGame();
+      if (!stillOnView(authView, loginSession)) return;
+      showHome();
+    } catch (error) {
+      if (viewGeneration === authView &&
+          !['SESSION_CHANGED', 'STALE_OPERATION'].includes(error?.code)) {
+        message.textContent = error.message;
+      }
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  button("返回登录", root, () => showAuth());
+}
+async function logout() {
+  const oldSession = getAuthSnapshot();
+  // Invalidate queued operations *before* any network wait. A slow logout
+  // must not let A's pending save use a B login session.
+  clearToken();
+  progressQueue.invalidatePending();
+  me = null;
+  chapters = [];
+  characters = {};
+  gameProfile = {balance:0, inventory:{}};
+  saved.clear();
+  showLanding();
+  // Sign out the original token only: never accidentally log out a newer B.
+  try {
+    if (oldSession.token) {
+      await api("POST", "/api/auth/logout", {}, {authToken:oldSession.token});
+    }
+  } catch (_) { /* 已在本机立即注销；旧令牌的网络错误不影响新账号 */ }
+}
+
+function managementContext() {
+  return {
+    api, root, page,
+    home: showHome,
+    logout, downloadCsv, asBase64,
+    chapters,
+  };
+}
+function showHome() {
+  if (me?.role === "admin") return renderAdmin(managementContext(), "overview");
+  page("主界面", "home");
+  const role = { student: "学生", teacher: "教师", admin: "管理员" }[me.role] || me.role;
+  el("p", `${me.displayName}（${role}）`, root);
+  if (me.role === "student") {
+    const progressCount = Object.values(gameProfile.inventory || {}).flat().length;
+    const completedLevels = gameProfile.rewards?.filter(r => r.key.startsWith("level:") && r.chapterId === "ch1").length || 0;
+    const summary = el("div", undefined, root); summary.className = "home-game-summary";
+    el("span", `第一章 · 正式关卡已完成 ${completedLevels}/4`, summary);
+    el("strong", `铜钱 ${gameProfile.balance || 0}`, summary);
+    el("small", `已收集器物 ${progressCount}`, summary);
+    button("开始", root, showMap);
+    button("成绩", root, showMyScores);
+    button("成就", root, () => showPlaceholder("成就"));
+  }
+  button("排行榜", root, () => showLeaderboard());
+  button("设置", root, showSettings);
+  if (me.role === "teacher") button("教学管理", root, () => renderTeacher(managementContext(), "students"));
+  button("退出登录", root, logout);
+}
+/**
+ * 成绩与排行共用独立顶栏：标题仅一处，左上并列“返回 / 菜单”。
+ * 返回使用来源界面的回调；菜单总是返回主界面。
+ */
+function renderResultsHeader(label, returnTo = showHome) {
+  const header = el("header", undefined, root);
+  header.className = "results-header";
+  const nav = el("nav", undefined, header);
+  nav.className = "results-header-actions";
+  nav.setAttribute("aria-label", "页面导航");
+  button("返回", nav, returnTo).className = "results-header-button";
+  button("菜单", nav, showHome).className = "results-header-button";
+  el("h1", label, header).className = "results-page-title";
+}
+/** 排行榜业务未接入：只保留真实的列标题与未开放说明。 */
+function showLeaderboard(returnTo = showHome) {
+  page("", "leaderboard");
+  renderResultsHeader("排行", returnTo);
+
+  // The board is actual user artwork, not a synthetic box over a placeholder.
+  const board = el("section", undefined, root);
+  board.className = "leaderboard-board";
+  board.setAttribute("aria-label", "排行榜");
+
+  const content = el("div", undefined, board);
+  content.className = "leaderboard-content";
+  // A native table makes the future ranking fields accessible without adding
+  // background blocks, fake entries, or temporary test rows.
+  const table = el("table", undefined, content);
+  table.className = "leaderboard-table";
+  table.setAttribute("aria-label", "排行榜记录");
+  const header = el("thead", undefined, table);
+  const headerRow = el("tr", undefined, header);
+  ["名次", "玩家", "已完成关卡", "提交次数", "最后完成"].forEach((label) => {
+    const cell = el("th", label, headerRow);
+    cell.scope = "col";
+  });
+  el("tbody", undefined, table);
+  const empty = el("div", undefined, content);
+  empty.className = "leaderboard-empty";
+  el("h2", "静候揭榜", empty).className = "leaderboard-empty-title";
+  el("p", "排行榜功能尚未开放。", empty).className = "leaderboard-empty-copy";
+}
+function showPlaceholder(title) {
+  if (title === "排行榜") return showLeaderboard();
+  page(title, "placeholder"); el("p", "待开发", root); button("返回主界面", root, showHome);
+}
+function showSettings() {
+  page("设置", "settings");
+  const panel = el("section", undefined, root);
+  panel.className = "story-feel-settings";
+  for (const [label, read, update] of [
+    ["玉锋光标", storyFeel.cursorEnabled, storyFeel.setCursor],
+    ["环境声与互动音效", storyFeel.soundEnabled, storyFeel.setSound],
+    ["背景音乐", storyFeel.musicEnabled, storyFeel.setMusic],
+  ]) {
+    const option = button(label, panel, () => {
+      update(!read());
+      option.setAttribute("aria-pressed", String(read()));
+    });
+    option.setAttribute("aria-pressed", String(read()));
+  }
+  const volumeLabel = el("label", "音乐音量", panel);
+  const volume = el("input", undefined, volumeLabel);
+  volume.type = "range";
+  volume.min = "0";
+  volume.max = "100";
+  volume.value = String(Math.round(storyFeel.musicVolume() * 100));
+  volume.setAttribute("aria-label", "音乐音量");
+  volume.addEventListener("input", () => storyFeel.setMusicVolume(Number(volume.value) / 100));
+  volume.addEventListener("change", () => storyFeel.setMusicVolume(Number(volume.value) / 100, true));
+  el("p", "配乐仅用于课程演示，公开发布需替换为已授权曲目。", panel);
+  button("返回主界面", root, showHome);
+}
+/* Map landmarks are image-relative points. 0..1 coordinates keep city
+   buttons attached to the actual artwork at every zoom and viewport size. */
+const MAP_LANDMARKS = Object.freeze({
+  cityCenter: Object.freeze({x: .806, y: .568}),
+  cityGate: Object.freeze({x: .498, y: .458}),
+});
+/** Map pages are true replacement scenes: never render the former header,
+ * framed map card, explanatory text or footer from previous prototypes. */
+function mountMapScene({type, source, width, height, marker, markers, back, backLabel,
+  focus, contentBounds = null, regionName = null, temporarySample = null, chapterId = 'ch1'}) {
+  const label = type === 'world' ? '大地图' : regionName ? `${regionName}小地图` : '小地图';
+  page(label, `map map--${type}`);
+  // A map has the same semantic header and controls as a room, rather than
+  // a generic page heading or a floating old-style map HUD.
+  root.querySelector('.page-title')?.remove();
+  const topbar = el('header', undefined, root);
+  topbar.className = 'room-topbar';
+  const brand = button('铸算 · 华夏纪', topbar, showHome);
+  brand.className = 'room-brand';
+  mountNavigationPath(topbar, type, (destination) => {
+    if (destination === 'world') cloudDescend(showMap, {
+      enter: {el: () => document.querySelector('.map-camera-scene')},
+    });
+  }, {chapterLabel:regionName?.replace(/（.*）$/, '') || '小地图'});
+  const wallet = el('strong', undefined, topbar);
+  wallet.className = 'room-wallet';
+  const coin = el('img', undefined, wallet);
+  coin.className = 'room-wallet-coin';
+  coin.src = '/assets/room/bronze-coin.png';
+  coin.alt = '';
+  coin.setAttribute('aria-hidden', 'true');
+  el('span', '铜钱', wallet).className = 'room-wallet-sr';
+  el('span', String(gameProfile.balance || 0), wallet);
+  // Transitional access to the already playable workshop sample: NOT a
+  // hypothetical story hotspot, and NOT a position on the new Mengjin art.
+  if (temporarySample) {
+    const sampleButton = button('进入样张', topbar, temporarySample);
+    sampleButton.className = 'room-top-action';
+    sampleButton.setAttribute('aria-label', '进入现有玉匠铺样张');
+  }
+  const backButton = button(backLabel, topbar, back);
+  backButton.className = 'room-top-action';
+  button('设置', topbar, showSettings).className = 'room-top-action';
+
+  // Keep the actual current task in the same world-independent upper-left
+  // viewport position as the room HUD (not attached to the moving map art).
+  const hudChapter = chapters.find(item => item.id === chapterId) || chapters.find(item => item.id === 'ch1');
+  const hudState = hudChapter ? chapterState(hudChapter.id) : null;
+  const hudEntries = hudChapter && hudState ? visibleTaskEntries(hudChapter,hudState) : [];
+  const hudCurrent = hudEntries.find(item => item.progress?.status === 'accepted' ||
+    item.progress?.status === 'completed') ||
+    hudEntries.find(item => item.progress?.status !== 'submitted' &&
+      questPrerequisitesSatisfied(hudChapter,hudState,item.quest));
+  const mapTaskbar = el('section', undefined, root);
+  mapTaskbar.className = 'room-map-taskbar';
+  mapTaskbar.setAttribute('aria-label', '当前任务');
+  const mapTaskToggle = button('', mapTaskbar, () => {
+    if (mapTaskPanel.hidden) openMapTaskPanel();
+    else closeMapTaskPanel();
+  });
+  mapTaskToggle.className = 'room-map-taskbar-toggle';
+  mapTaskToggle.setAttribute('aria-expanded','false');
+  mapTaskToggle.setAttribute('aria-controls','map-task-panel');
+  const mapTaskHeading = el('span', undefined, mapTaskToggle);
+  mapTaskHeading.className = 'room-map-taskbar-heading';
+  el('strong','当前任务',mapTaskHeading);
+  const mapRule = el('img',undefined,mapTaskToggle);
+  mapRule.src='/assets/room/quest-heading-rule.png';
+  mapRule.alt='';mapRule.setAttribute('aria-hidden','true');
+  const mapTaskBody = el('div',undefined,mapTaskbar);
+  mapTaskBody.className='room-map-taskbar-content';
+  el('strong',hudCurrent?questBookPlainTitle(hudCurrent.quest):'暂无进行中的任务',mapTaskBody)
+    .className='room-map-taskbar-quest-title';
+  if (hudCurrent) el('p',sceneHint(hudChapter,hudCurrent.quest,hudCurrent.progress),mapTaskBody)
+    .className='room-map-taskbar-hint';
+
+  // The map uses the same real parchment task book as the rooms.  Opening it
+  // never collapses the top-left task HUD or changes chapter/quest progress.
+  const mapTaskPanel=el('section',undefined,root);
+  mapTaskPanel.className='room-task-panel';
+  mapTaskPanel.id='map-task-panel';
+  mapTaskPanel.hidden=true;
+  mapTaskPanel.setAttribute('role','dialog');
+  mapTaskPanel.setAttribute('aria-modal','true');
+  mapTaskPanel.setAttribute('aria-label','任务总览');
+  let mapSelectedQuestKey=hudCurrent?.key||'';
+  let mapChapterExpanded=true;
+  const mapExpandedBranches=new Set();
+  function closeMapTaskPanel(){
+    if(mapTaskPanel.hidden)return;
+    mapTaskPanel.hidden=true;
+    mapTaskToggle.setAttribute('aria-expanded','false');
+    mapTaskToggle.focus();
+  }
+  function onMapTaskKey(event){
+    if(event.key==='Escape'&&!mapTaskPanel.hidden){
+      event.preventDefault();event.stopPropagation();closeMapTaskPanel();
+    }
+  }
+  function mapBookImage(parent,file,className){
+    const img=el('img',undefined,parent);
+    img.className=className;img.src='/assets/quests/'+file;
+    img.alt='';img.setAttribute('aria-hidden','true');return img;
+  }
+  function renderMapTaskPanel(){
+    const tasks=hudChapter&&hudState?visibleTaskEntries(hudChapter,hudState):[];
+    mapSelectedQuestKey=selectVisibleTaskKey(tasks,mapSelectedQuestKey,hudState,hudChapter,
+      tasks.find(t=>t.key===mapSelectedQuestKey)?.quest?.locationId||null);
+    const current=tasks.find(t=>t.key===mapSelectedQuestKey);
+    const oldScroll=mapTaskPanel.querySelector('.room-quest-sections')?.scrollTop||0;
+    const currentKey=questBookCurrentKey(tasks,hudChapter,hudState);
+    const bookLabel=entry=>questBookDisplayTitle(entry,tasks);
+    mapTaskPanel.replaceChildren();
+    const dim=el('div',undefined,mapTaskPanel);dim.className='room-quest-dim';
+    dim.addEventListener('click',closeMapTaskPanel);
+    const shell=el('div',undefined,mapTaskPanel);shell.className='room-quest-shell';
+    const book=el('div',undefined,shell);book.className='room-quest-book';
+    el('span','任务',book).className='room-quest-spine-title';
+    const close=button('',shell,closeMapTaskPanel);
+    close.className='room-quest-close';close.setAttribute('aria-label','关闭任务');
+    mapBookImage(close,'close-icon.png','room-quest-close-icon');
+    const left=el('nav',undefined,book);left.className='room-quest-left';
+    left.setAttribute('aria-label','章节与任务列表');
+    const chapterButton=button('',left,()=>{
+      mapChapterExpanded=!mapChapterExpanded;
+      chapterButton.setAttribute('aria-expanded',String(mapChapterExpanded));
+      sections.classList.toggle('is-collapsed',!mapChapterExpanded);
+      sections.setAttribute('aria-hidden',String(!mapChapterExpanded));
+      sections.inert=!mapChapterExpanded;
+    });
+    chapterButton.className='room-quest-chapter';
+    chapterButton.setAttribute('aria-expanded',String(mapChapterExpanded));
+    el('span',`第${hudChapter?.order||1}章 · ${hudChapter?.spaceTitle||hudChapter?.room||'当前章节'}`,
+      chapterButton).className='room-quest-chapter-name';
+    mapBookImage(chapterButton,'chapter-chevron.png','room-quest-chapter-chevron');
+    const sections=el('div',undefined,left);
+    sections.className='room-quest-sections'+(mapChapterExpanded?'':' is-collapsed');
+    sections.setAttribute('aria-hidden',String(!mapChapterExpanded));
+    sections.inert=!mapChapterExpanded;
+    renderQuestBookGroups({container:sections,tasks,selectedKey:mapSelectedQuestKey,
+      currentKey,expandedBranches:mapExpandedBranches,onSelect:entry=>{
+        mapSelectedQuestKey=entry.key;renderMapTaskPanel();
+        mapTaskPanel.querySelector('.room-quest-task.is-selected')?.focus({preventScroll:true});
+      }});
+    sections.scrollTop=oldScroll;
+    const right=el('article',undefined,book);right.className='room-quest-right';
+    const header=el('div',undefined,right);header.className='room-quest-detail-header';
+    el('h2',current?bookLabel(current):'暂无任务',header);
+    el('p',current?questBookDescription(current.quest,hudChapter):'',header);
+    mapBookImage(right,'intro-divider.png','room-quest-ornament');
+    const objectives=el('div',undefined,right);objectives.className='room-quest-objectives';
+    el('h3','任务目标',objectives);
+    for(const step of current?.quest?.steps||[]){
+      const progress=current.progress?.steps?.[step.id];
+      const active=progress?.status==='current';const done=progress?.status==='done';
+      const row=el('div',undefined,objectives);
+      row.className='room-quest-objective'+(active?' is-current':'')+(done?' is-done':'');
+      el('span',(done?'✓ ':active?'当前 · ':'')+step.title,row).className='room-quest-objective-text';
+      if(active)mapBookImage(row,'current-step-marker.png','room-quest-current');
+    }
+    const footer=el('div',undefined,right);footer.className='room-quest-footer';
+    const locationId=current?.quest?.locationId;
+    const location=hudChapter?.locations?.find(item=>item.id===locationId);
+    const accessible=Boolean(current&&location&&
+      questPrerequisitesSatisfied(hudChapter,hudState,current.quest)&&
+      (!location.entryPrerequisites?.length||questPrerequisitesSatisfied(
+        hudChapter,hudState,{id:'map-task-destination',prerequisites:location.entryPrerequisites})));
+    const note=el('span',!location?'请先在地图中选择任务地点':
+      !accessible?'尚未完成前置任务':'',footer);
+    note.className='room-quest-go-note';note.hidden=accessible;
+    const go=button('前往',footer,async()=>{
+      if(!accessible||!location)return;
+      closeMapTaskPanel();
+      await cloudDescend(()=>showRoom(hudChapter.id,location.id),{
+        exit:{el:()=>document.querySelector('.map-camera-scene'),to:1.20},
+        enter:{el:()=>document.querySelector('.room-stage')},
+      });
+    });
+    go.className='room-quest-go';go.disabled=!accessible;
+  }
+  function openMapTaskPanel(){
+    renderMapTaskPanel();mapTaskPanel.hidden=false;
+    mapTaskToggle.setAttribute('aria-expanded','true');
+    mapTaskPanel.addEventListener('keydown',onMapTaskKey);
+    mapTaskPanel.querySelector('.room-quest-close')?.focus();
+  }
+
+  const markerList = Array.isArray(markers) ? markers : (marker ? [marker] : []);
+  const camera = createPannableMap({
+    host: root, imageUrl: source, width, height, alt: label,
+    focus, markers: markerList, contentBounds, terrainHighlights: true,
+  });
+  mapDispose = camera.dispose;
+  mountActiveStoryLocators(root, markerList);
+  const currentMarker = markerList.find(item => item.currentLocator);
+  if (currentMarker) {
+    primeSceneArt(currentMarker.previewArt);
+    const activeLocation = hudChapter?.locations?.find(item =>
+      item.id === resolveMengjinDefaultLocation(hudState));
+    const control = button('定位当前关卡', mapTaskBody, () => camera.focusMarker(currentMarker.id));
+    control.className = 'room-map-taskbar-locate';
+    control.title = '将地图镜头移到当前关卡';
+    control.setAttribute('aria-label', `定位当前关卡：${activeLocation?.roomTitle ||
+      activeLocation?.name || currentMarker.label}`);
+  }
+}
+
+function regionIdForChapterOneLocation(locationId) {
+  if (!locationId) return null;
+  if (locationId==='mao-jingbo-peach-return') return 'jingbo';
+  if (locationId.startsWith('mao-')) return 'xilu';
+  if (locationId.startsWith('yanwei-riverside-')) return 'guirui';
+  if (locationId.startsWith('taosi-old-academy')) return 'taosi';
+  if (locationId.startsWith('yangcheng-')) return 'yangcheng';
+  if (locationId.startsWith('yin-zhongcun-')) return 'zhongcun';
+  if (locationId.startsWith('yin-zhenxun-')) return 'zhenxun';
+  if (locationId.startsWith('yin-jingbo-')) return 'jingbo';
+  return 'mengjin';
+}
+function activeChapterOneRegionId() {
+  return regionIdForChapterOneLocation(resolveMengjinDefaultLocation(chapterState('ch1')));
+}
+function activeSpotIdForRegion(regionId, locationId) {
+  if (!regionId || !locationId) return null;
+  if (regionId === 'xilu') return locationId==='mao-courtyard-day' ? 'mao-courtyard-dot' :
+    locationId==='mao-ferry-dusk' ? 'mao-ferry-dot' : 'mao-study-dot';
+  if (regionId === 'guirui') return 'yanwei-workshop-dot';
+  if (regionId === 'taosi') return 'taosi-old-academy-dot';
+  if (regionId === 'zhongcun') return 'yin-zhongcun-tent-dot';
+  if (regionId === 'zhenxun') return locationId.startsWith('yin-zhenxun-road') ? 'yin-zhenxun-road-dot' : 'yin-zhenxun-hq-dot';
+  if (regionId === 'jingbo') {
+    if (locationId==='mao-jingbo-peach-return') return 'yin-jingbo-peach-dot';
+    if (locationId.startsWith('yin-jingbo-meeting')) return 'yin-jingbo-meeting-dot';
+    if (locationId.startsWith('yin-jingbo-accounts')) return 'yin-jingbo-accounts-dot';
+    return 'yin-jingbo-peach-dot';
+  }
+  if (regionId === 'yangcheng') {
+    if (locationId.startsWith('yangcheng-valley-')) return 'yangcheng-valley-dot';
+    if (locationId.startsWith('yangcheng-camp-')) return 'yangcheng-camp-dot';
+    if (locationId.startsWith('yangcheng-watch-')) return 'yangcheng-watch-dot';
+  }
+  if (locationId === 'mengjin-school-courtyard' || locationId === 'mengjin-school-room') return 'mengjin-inner-court';
+  return 'mengjin-river-gate';
+}
+function showMap() {
+  const currentRegion = activeChapterOneRegionId();
+  const chapter = chapters.find(item => item.id === 'ch1');
+  const state = chapterState('ch1');
+  const worldMarkers = WORLD_MAP_SITES.map(site => {
+    const region = getChapterOneRegion(site.id);
+    let preview = null;
+    if (region?.hotspots?.length) {
+      if (site.id === currentRegion) {
+        preview = mapStagePreview(chapter, state, resolveMengjinDefaultLocation(state));
+      } else {
+        const stages = region.hotspots.map(spot =>
+          mapStagePreview(chapter, state, resolveMengjinStageLocation(chapter, state, spot))).filter(Boolean);
+        preview = stages.find(stage => !stage.locked) || stages[0];
+      }
+    }
+    return {
+      ...site,
+      visual: 'circle-label',
+      className: 'scene-gate--world-location',
+      currentLocator: site.id === currentRegion,
+      cursorUnavailable: !region,
+      preview,
+      previewArt: region?.imageUrl,
+      onPreview: () => primeSceneArt(region?.imageUrl),
+      ariaLabel: `地点：${site.label}`,
+      onActivate: (trigger) => {
+        if (region) {
+          primeSceneArt(region.imageUrl);
+          // Only ten authored first-chapter regions have map assets. Displaying a
+          // region does not claim that its story hotspots have been published.
+          cloudDescend(() => showChapterMap('ch1', region.id), {
+            exit: {el: () => document.querySelector('.map-camera-scene'),
+              origin: worldMapTransformOrigin(site), to: 1.42},
+            fade: () => [...document.querySelectorAll('.scene-gate')],
+            enter: {el: () => document.querySelector('.map-camera-scene')},
+          });
+          return;
+        }
+        // An unfinished location never remains selected after click/tap.
+        // On desktop, suppress :hover until the pointer leaves the button,
+        // then restore normal hover. On touch, :active ends on release.
+        if (trigger && !trigger.classList.contains('is-hover-suppressed')) {
+          trigger.classList.add('is-hover-suppressed');
+          const restoreHover = () => {
+            trigger.classList.remove('is-hover-suppressed');
+            trigger.removeEventListener('pointerleave', restoreHover);
+            trigger.removeEventListener('focus', restoreHover);
+          };
+          trigger.addEventListener('pointerleave', restoreHover);
+          trigger.addEventListener('focus', restoreHover);
+        }
+        trigger?.blur?.();
+      },
+    };
+  });
+  mountMapScene({
+    type: 'world', source: '/assets/scenes/world-map-grand.png',
+    width: WORLD_MAP_IMAGE_SIZE.width, height: WORLD_MAP_IMAGE_SIZE.height,
+    contentBounds: WORLD_MAP_DRAG_BOUNDS,
+    markers: worldMarkers,
+    focus: WORLD_MAP_INITIAL_FOCUS,
+    back: showHome, backLabel: '返回主界面',
+  });
+}
+function chapterState(chapterId) { return saved.get(chapterId)?.state || defaultState(chapterId); }
+function locationUnlocked(chapter, location, index) {
+  return Boolean(chapter.implemented && chapter.canEnter && index === 0);
+}
+function showChapterMap(chapterId, regionId = 'mengjin') {
+  const chapter = requireChapter(chapterId);
+  const region = chapterId === 'ch1' ? getChapterOneRegion(regionId) : null;
+  if (!region) {
+    page(chapter.spaceTitle || `第${chapter.order}章`, 'map-empty');
+    el('p', '当前地区尚未登记小地图', root);
+    button('返回大地图', root, showMap);
+    return;
+  }
+  // Two original Mengjin dots remain in place. River-gate routes by committed
+  // quest progress; inner-court remains reserved for the teaching house.
+  let openingSpot = false;
+  async function openStorySpot(spot, trigger) {
+    if (!spot.locationId) { trigger?.blur?.(); return; }
+    if (openingSpot) return;
+    openingSpot = true;
+    const session = getAuthSnapshot();
+    const mapView = viewGeneration;
+    try {
+      await cloudDescend(async () => {
+        await progressQueue.whenIdle(chapterId, session);
+        if (!stillOnView(mapView, session)) return;
+        let current = requireChapter(chapterId);
+        let locationId = resolveMengjinStageLocation(current, chapterState(chapterId), spot);
+        let destination = current.locations?.find(item => item.id === locationId);
+        if (!destination) {
+          // Recover the deployed chapter data rather than silently swallowing a click.
+          await loadGame();
+          if (!stillOnView(mapView, session)) return;
+          current = requireChapter(chapterId);
+          locationId = resolveMengjinStageLocation(current, chapterState(chapterId), spot);
+          destination = current.locations?.find(item => item.id === locationId);
+        }
+        if (!current.canEnter || !current.implemented) {
+          throw new Error('请使用学生账号进入已开放的第一章。');
+        }
+        if (!destination) {
+          throw new Error(`孟津场景「${locationId}」不在当前 Python 服务返回的章节列表中。`
+            + '新版前端与旧版章节定义不一致；请确认将覆盖包根目录的 chapters.py 覆盖到'
+            + '正在运行的 server.py 所在目录，并彻底停止旧服务、从该目录重启。'
+            + '此次进入已取消，不会跳到旧测试房间。');
+        }
+        if (destination.entryPrerequisites?.length &&
+            !questPrerequisitesSatisfied(current, chapterState(chapterId),
+              {id:'map-destination', prerequisites:destination.entryPrerequisites})) {
+          throw new Error('尚未完成进入此场景所需的前置任务。');
+        }
+        primeSceneArt(destination.background);
+        return showRoom(chapterId, destination.id);
+      }, {
+        exit: {el: () => document.querySelector('.map-camera-scene'),
+               origin:`${spot.x * 100}% ${spot.y * 100}%`, to:1.42},
+        fade: () => [...document.querySelectorAll('.scene-gate')],
+        enter: {el: () => document.querySelector('.room-stage')},
+      });
+    } finally { openingSpot = false; }
+  }
+  const activeRegion = activeChapterOneRegionId();
+  const activeSpot = activeRegion === region.id
+    ? activeSpotIdForRegion(region.id, resolveMengjinDefaultLocation(chapterState(chapterId))) : null;
+  const mapState = chapterState(chapterId);
+  const markers = (region.hotspots || []).map((spot, index) => {
+    const currentRoom = resolveMengjinStageLocation(chapter, mapState, spot);
+    const previewArt = chapter.locations?.find(location => location.id === currentRoom)?.background;
+    const night = spot.id === 'mengjin-river-gate' &&
+      currentRoom === 'mengjin-diviner-residence';
+    const yanwei = spot.id === 'yanwei-workshop-dot';
+    const yanweiOpen = yanwei && chapterState(chapterId)?.tasks?.side?.['taosi-three-pages']?.status === 'submitted';
+    const yanweiNight = yanwei && currentRoom === 'yanwei-riverside-night';
+    const taosi = spot.id === 'taosi-old-academy-dot';
+    const taosiOpen = taosi && chapterState(chapterId)?.tasks?.side?.['mengjin-school-lower']?.status === 'submitted';
+    const taosiName = currentRoom === 'taosi-old-academy-night' ? '夜制与非' :
+      currentRoom === 'taosi-old-academy-return' ? '重归旧学舍' : '子时算稿';
+    const school = spot.id === 'mengjin-inner-court';
+    const schoolOpen = school && chapterState(chapterId)?.tasks?.side?.['mengjin-diviner-mainline']?.status === 'submitted';
+    return {
+      id: spot.id || `${region.id}-spot-${index + 1}`,
+      x: spot.x, y: spot.y,
+      visual: 'circle-dot', className: 'scene-gate--chapter-entry',
+      currentLocator: spot.id === activeSpot,
+      preview: mapStagePreview(chapter, mapState, currentRoom),
+      previewArt,
+      onPreview: () => primeSceneArt(previewArt),
+      cursorUnavailable: !spot.locationId || (yanwei && !yanweiOpen) ||
+        (taosi && !taosiOpen) || (school && !schoolOpen),
+      label: yanwei ? (!yanweiOpen ? '嫣沩 · 水畔工坊（陶寺后开放）' : yanweiNight ? '嫣沩 · 水畔工坊（夜）' : '嫣沩 · 水畔工坊（日）') :
+        taosi ? (taosiOpen ? `陶寺 · ${taosiName}` : '器派旧学舍（孟津学舍后开放）') :
+        night ? '河门 · 贞人居所（夜）' : school ?
+        (schoolOpen ? '内城 · 授业学舍' : '内城 · 授业学舍（夜访后开放）') :
+        spot.label || `${region.title}入口`,
+      ariaLabel: yanwei ? (!yanweiOpen ? '请先完成陶寺算稿前三页' : yanweiNight ? '进入嫣沩夜景·子时第五与六关' : '进入嫣沩日景·子时第四关') :
+        taosi ? (taosiOpen ? `进入陶寺器派旧学舍 · ${taosiName}` : '请先完成孟津学舍的知识交接') :
+        night ? '进入孟津贞人居所·第二场夜景' : school ?
+        (schoolOpen ? '进入孟津授业学舍' : '授业学舍尚未解锁，请先完成夜访贞人') :
+        spot.ariaLabel || `${region.title}剧情入口`,
+      onActivate: (trigger) => openStorySpot(spot, trigger).catch(showError),
+    };
+  });
+  mountMapScene({
+    type: 'chapter', source:region.imageUrl,
+    width:region.width, height:region.height,
+    markers, focus:{x:.5,y:.5}, regionName:region.title, chapterId,
+    back: () => cloudDescend(showMap, {
+      enter: {el: () => document.querySelector('.map-camera-scene')},
+    }),
+    backLabel:'返回大地图', temporarySample:null,
+  });
+
+}
+async function showRoom(chapterId, locationId = null, resumeContext = null) {
+  const roomSession = getAuthSnapshot();
+  // Register a pending room route, leaving the current visible page active.
+  const navigation = beginNavigation();
+  const chapter = requireChapter(chapterId);
+  if (!chapter.canEnter || !chapter.implemented) throw new Error("当前章节未开发");
+  // Default chapter entry is a *formal* Mengjin scene, never gate-road.
+  // An explicit route (including the historical circuit room) is respected.
+  const requestedLocationId = locationId || (chapterId === 'ch1'
+    ? resolveMengjinDefaultLocation(chapterState(chapterId)) : null);
+  // Never silently mount chapter.locations[0] when an explicit scene is absent.
+  // Otherwise an old Python process plus new story JSON shows new school dialogue
+  // over the old gate-road demo artwork and task HUD.
+  if (requestedLocationId && !chapter.locations?.some(place => place.id === requestedLocationId)) {
+    throw new Error(`目标场景「${requestedLocationId}」未在服务端章节列表中登记。`
+      + '已禁止自动进入旧样张；请检查正在运行 server.py 的目录与补充包 chapters.py 是否一致，然后重启服务。');
+  }
+  // Use committed progress for the initial score check, even if the previous
+  // room/editor has a draft write still waiting in the queue.
+  await progressQueue.whenIdle(chapterId, roomSession);
+  if (!stillNavigating(navigation, roomSession)) return;
+  // A purely narrative preview never polls or advances legacy circuit
+  // results. Old sample grading is reconciled in its own playable room.
+  const previewEntry = chapter.locations?.find(item => item.id === requestedLocationId)?.roomType === 'story-preview';
+  if (!previewEntry) {
+    try { await syncFirstCircuitQuestCompletion(chapterId); }
+    catch (error) { console.warn('任务成绩暂未同步：', error); }
+  }
+  if (!stillNavigating(navigation, roomSession)) return;
+  await progressQueue.whenIdle(chapterId, roomSession);
+  if (!stillNavigating(navigation, roomSession)) return;
+  const state = copy(saved.get(chapterId)?.state || defaultState(chapterId));
+  const location = requestedLocationId
+    ? chapter.locations?.find(item => item.id === requestedLocationId)
+    : chapter.locations?.[0];
+  if (!location) throw new Error(`目标场景不存在：${requestedLocationId || '默认房间'}`);
+  enterRoomLocation(state, location, {legacyLocationId:chapter.locations?.[0]?.id});
+  const roomChapter = {...chapter, npc:location.npc || chapter.npc,
+    npcLine:location.npcLine ?? chapter.npcLine, room:location.roomTitle || location.name};
+  function reconcileMountedRoomTasks() {
+    // Score reconciliation commits only to `saved` (the canonical server
+    // snapshot). Keep the *still-visible* room's task state in sync before
+    // a subsequent movement/exit save captures its whole-chapter snapshot.
+    // Do not overwrite local position, draft circuit data or questReturn.
+    if (!stillOnView(roomView, roomSession)) return;
+    const committed = saved.get(chapterId)?.state?.tasks;
+    if (!committed) return;
+    state.tasks = copy(committed);
+    roomDispose?.refreshTaskView?.();
+  }
+  async function exitRoomTo(destination) {
+    if (!stillOnView(roomView, roomSession)) return;
+    state.flags ??= {};
+    state.flags.completedLocations ??= [];
+    if (location.roomType !== 'story-preview' &&
+        state.tasks?.main?.status === "submitted" &&
+        !state.flags.completedLocations.includes(location.id)) {
+      state.flags.completedLocations.push(location.id);
+    }
+    captureRoomLocationPosition(state, location.id);
+    await cloudDescend(async () => {
+      await saveChapter(chapterId, state, "exit_room", roomSession);
+      if (!stillOnView(roomView, roomSession)) return;
+      await loadGame();
+      if (!stillOnView(roomView, roomSession)) return;
+      if (destination === 'world') showMap();
+      else showChapterMap(chapterId, location.id==='mao-jingbo-peach-return' ? 'jingbo' :
+        location.id.startsWith('mao-') ? 'xilu' :
+        location.id.startsWith('yanwei-riverside-') ? 'guirui' :
+        location.id.startsWith('taosi-old-academy') ? 'taosi' :
+        location.id.startsWith('yangcheng-') ? 'yangcheng' :
+        location.id.startsWith('yin-zhongcun-') ? 'zhongcun' :
+        location.id.startsWith('yin-zhenxun-') ? 'zhenxun' :
+        location.id.startsWith('yin-jingbo-') ? 'jingbo' : 'mengjin');
+    }, {
+      enter: {el: () => document.querySelector('.map-camera-scene')},
+    });
+  }
+  const host = page(`${chapter.spaceTitle || chapter.title} · ${location.name}`, "room");
+  const roomView = viewGeneration;
+  roomDispose = createRoom({
+    returnContext:resumeContext,
+    host, chapter: roomChapter, state, location, characters, wallet: gameProfile.balance || 0, inventory: gameProfile.inventory?.[chapterId] || [],
+    onSave: async (checkpoint) => {
+      if (!stillOnView(roomView, roomSession)) throw new StaleOperationError();
+      captureRoomLocationPosition(state, location.id);
+      const result = await saveChapter(chapterId, state, checkpoint, roomSession);
+      if (!stillOnView(roomView, roomSession)) throw new StaleOperationError();
+      if (checkpoint !== "room_moved" && me?.role === "student") {
+        const profile = await api("GET", "/api/game/profile", undefined,
+          {authToken:roomSession.token}).catch(() => null);
+        if (!stillOnView(roomView, roomSession)) throw new StaleOperationError();
+        if (profile) gameProfile = profile;
+      }
+      return { result, profile: gameProfile };
+    },
+    onProfileChange: (profile) => {
+      if (stillOnView(roomView, roomSession)) gameProfile = profile;
+    },
+    onGetLevelResults: async () => {
+      if (!stillOnView(roomView, roomSession)) throw new StaleOperationError();
+      const reply = await api('GET', '/api/circuit/results/mine', undefined,
+        {authToken:roomSession.token});
+      if (!stillOnView(roomView, roomSession)) throw new StaleOperationError();
+      return reply.results || [];
+    },
+    onHome: showHome,
+    onSettings: showSettings,
+    onAchievements: () => showPlaceholder("成就"),
+    onShop: () => showPlaceholder("商店（敬请期待）"),
+    onLeaderboard: async () => {
+      // The room already saved checkpoint room_open_ranking behind its quest
+      // transaction barrier. A second unsynchronized whole-chapter PUT here
+      // could capture another task's optimistic state while profile GET waits.
+      if (!stillOnView(roomView, roomSession)) return;
+      showLeaderboard(() => showRoom(chapterId, location.id));
+    },
+    // The room's circuit entrance leads directly to this chapter's first formal
+    // circuit. Keep the level-selection page implemented for later reuse.
+    onStartLevel: async () => {
+      if (!stillOnView(roomView, roomSession)) return;
+      const firstLevelId = chapter.levels?.[0]?.id;
+      if (!firstLevelId) throw new Error("本章暂无可进入的正式电路关卡");
+      state.questReturn = makeQuestReturnContext({
+        chapterId, locationId:location.id, levelId:firstLevelId,
+        playerX:state.position?.x,
+      });
+      captureRoomLocationPosition(state, location.id);
+      await saveChapter(chapterId, state, "before_circuit_demo", roomSession);
+      if (!stillOnView(roomView, roomSession)) return;
+      // A temporary score-service error should not block entry to the editor.
+      try { await syncFirstCircuitQuestCompletion(chapterId); }
+      catch (error) { console.warn("电路任务进度暂未同步：", error); }
+      if (!stillOnView(roomView, roomSession)) return;
+      reconcileMountedRoomTasks();
+      await cloudDescend(() => {
+        if (stillOnView(roomView, roomSession)) return showLevel(chapterId, firstLevelId);
+      }, {durationMs: 480});
+    },
+    onVisitStoryAct: async (review) => {
+      if (!stillOnView(roomView,roomSession)) return;
+
+      // 正式场景回顾：电路目标是 catalogLevelId，而不是对白/题板 ID。
+      // “重温本场”已要求整场交付；只核实此关卡确实登记在该场。
+      if (review?.catalogLevelId) {
+        const replayScene = reviewScenesAtSpot(chapter,state,location.id)
+          .find(item => item.completed === true &&
+            item.questId === review.questId &&
+            item.locationId === review.locationId);
+        const replayStep = replayScene?.entries.find(item =>
+          item.kind === 'level' &&
+          item.stepId === review.catalogStepId &&
+          item.targetId === review.catalogLevelId);
+        if (!replayStep) {
+          throw new Error('此电路不属于当前已交付的场景，无法重温。');
+        }
+
+        // 复用原编辑器的返回房间机制。此处既不加载历史电路快照，
+        // 也不要求关卡仍是“当前步骤”，更不改写任务完成证据。
+        const previousReturn = state.questReturn;
+        state.questReturn = makeQuestReturnContext({
+          chapterId, locationId:location.id, levelId:replayStep.targetId,
+          questId:replayScene.questId, stepId:replayStep.stepId,
+          playerX:state.position?.x,
+        });
+        try {
+          captureRoomLocationPosition(state,location.id);
+          await saveChapter(chapterId,state,'before_completed_scene_circuit_replay',roomSession);
+        } catch (error) {
+          state.questReturn = previousReturn;
+          throw error;
+        }
+        if (!stillOnView(roomView,roomSession)) return;
+        return cloudDescend(() => {
+          if (stillOnView(roomView, roomSession)) return showLevel(chapterId,replayStep.targetId);
+        }, {durationMs: 480});
+      }
+
+      // 原有对白、教学题板回顾保持原样。
+      if (!review?.locationId || !review?.questId ||
+          !(review.catalogEntryId || review.catalogBoardId)) {
+        throw new Error('缺少对白或题板回顾目标，无法切换场景。');
+      }
+      return cloudDescend(() => {
+        if (!stillOnView(roomView, roomSession)) return;
+        return showRoom(chapterId,review.locationId,{
+          questId:review.questId,
+          ...(review.catalogBoardId ? {catalogBoardId:review.catalogBoardId} :
+            {catalogEntryId:review.catalogEntryId}),
+        });
+      }, {durationMs: 530});
+    },
+    onGoToLevel: async (levelId, navigation = {}) => {
+      if (!stillOnView(roomView, roomSession)) return;
+      if (!chapter.levels?.some(level => level.id === levelId)) {
+        throw new Error('本章没有此电路关卡');
+      }
+      if (navigation.questId) {
+        const quest = [chapter.quests?.main, ...(chapter.quests?.side || [])]
+          .find(item => item?.id === navigation.questId);
+        const progress = quest === chapter.quests?.main
+          ? state.tasks?.main : state.tasks?.side?.[navigation.questId];
+        const route = resolveQuestDestination({
+          entry:{quest,progress}, chapter, state, locationId:location.id,
+          canGoToLevel:true,
+        });
+        const currentTarget = !route.reason && route.target?.type === 'level' &&
+          route.target.id === levelId && route.stepId === navigation.stepId;
+        // A completed workshop may be replayed without earning a second reward.
+        const replayStep = quest?.steps?.find(step => step.id === navigation.stepId);
+        const authorizedReplay = navigation.replay === true &&
+          sceneConfig(chapter, quest, location.id)?.allowReplay === true &&
+          ['completed','submitted'].includes(progress?.status) &&
+          quest.locationId === location.id &&
+          questPrerequisitesSatisfied(chapter, state, quest) &&
+          replayStep?.condition?.type === 'level-completed' &&
+          replayStep.condition.levelId === levelId &&
+          chapter.questTargets?.[quest.id]?.steps?.[replayStep.id]?.id === levelId;
+        if (navigation.locationId && navigation.locationId !== location.id ||
+            !currentTarget && !authorizedReplay) {
+          throw new Error('当前任务、步骤、地点与关卡入口不匹配');
+        }
+      }
+      // Persist the route in the existing chapter JSON before opening editor.
+      // No extra database, and no user-supplied quest progress is trusted here.
+      const previousReturn = state.questReturn;
+      state.questReturn = makeQuestReturnContext({
+        chapterId, locationId:location.id, levelId,
+        questId:navigation.questId ?? null, stepId:navigation.stepId ?? null,
+        playerX:state.position?.x,
+      });
+      try {
+        captureRoomLocationPosition(state, location.id);
+        await saveChapter(chapterId, state, 'before_task_circuit', roomSession);
+      } catch (error) {
+        state.questReturn = previousReturn;
+        throw error;
+      }
+      if (!stillOnView(roomView, roomSession)) return;
+      try { await syncFirstCircuitQuestCompletion(chapterId); }
+      catch (error) { console.warn('电路任务进度暂未同步：', error); }
+      if (!stillOnView(roomView, roomSession)) return;
+      reconcileMountedRoomTasks();
+      await cloudDescend(() => {
+        if (stillOnView(roomView, roomSession)) return showLevel(chapterId, levelId);
+      }, {durationMs: 480});
+    },
+    onExit: () => exitRoomTo('chapter'),
+    onWorldMap: () => exitRoomTo('world'),
+    onError: showError,
+  });
+  if (!saved.has(chapterId)) {
+    try {
+      captureRoomLocationPosition(state, location.id);
+      await saveChapter(chapterId, state, "first_room_enter", roomSession);
+    }
+    catch (error) { await showError(error); }
+  }
+}
+
+// This used to run only while opening the four-level list. Keep the task
+// progression independent of that page so hiding it does not disable quests.
+async function syncFirstCircuitQuestCompletion(chapterId, resultRows = null) {
+  const session = getAuthSnapshot();
+  if (!session.token || !isAuthSnapshotCurrent(session)) {
+    throw new SessionChangedError();
+  }
+  const current = saved.get(chapterId)?.state;
+  if (!current?.tasks) return;
+  const chapter = requireChapter(chapterId);
+  const definitions = [chapter.quests?.main, ...(chapter.quests?.side || [])].filter(Boolean);
+  const needsScores = definitions.some(quest => {
+    const progress = quest === chapter.quests.main
+      ? current.tasks.main : current.tasks.side?.[quest.id];
+    return quest.completion?.mode === 'official-circuit' &&
+      (progress?.status === 'accepted' ||
+        sceneConfig(chapter, quest)?.allowReplay === true &&
+          ['completed', 'submitted'].includes(progress?.status));
+  });
+  if (!needsScores) return;
+
+  // The result query can take longer than a room/editor save. Fetch with the
+  // original login token; never allow a later account to supply the response.
+  const rows = resultRows ??
+    (await api("GET", "/api/circuit/results/mine", undefined,
+      {authToken:session.token})).results ?? [];
+  if (!isAuthSnapshotCurrent(session)) throw new SessionChangedError();
+
+  // Serialize *inside* the chapter save queue. Once preceding saves have
+  // settled, read the newest saved state and modify tasks only. Do not submit
+  // a stale pre-GET copy containing old circuitLevels, position or questReturn.
+  return progressQueue.mutateLatest(chapterId, 'official_circuit_tasks_completed', nextState => {
+    if (!nextState.tasks) return false;
+    let changed = false;
+    for (const quest of definitions) {
+      const progress = quest === chapter.quests.main
+        ? nextState.tasks.main : nextState.tasks.side?.[quest.id];
+      if (quest.completion?.mode !== 'official-circuit' ||
+          !(progress?.status === 'accepted' ||
+            sceneConfig(chapter, quest)?.allowReplay === true &&
+              ['completed', 'submitted'].includes(progress?.status))) {
+        continue;
+      }
+      if (!questPrerequisitesSatisfied(chapter, nextState, quest)) continue;
+      if (quest.completion?.requireAllSteps === true) {
+        const updated = syncFlowOfficialPass(progress, quest, rows);
+        if (JSON.stringify(updated) !== JSON.stringify(progress)) {
+          if (quest === chapter.quests.main) nextState.tasks.main = updated;
+          else nextState.tasks.side[quest.id] = updated;
+          changed = true;
+        }
+        continue; // No ordered quest is completed merely by polling scores.
+      }
+      const proof = rows.find(row => row.completed === true &&
+        row.assessmentType === 'circuit_server' &&
+        quest.completion.levelIds.includes(row.levelId));
+      if (!proof) continue;
+      const completed = changeQuestStatus(progress, 'completed');
+      for (const step of quest.steps || []) {
+        if (step.condition?.type === 'level-completed' && step.condition.levelId === proof.levelId) {
+          completed.steps[step.id] = {...completed.steps[step.id], status:'done',
+            updatedAt:completed.updatedAt,
+            evidence:{levelId:proof.levelId, assessmentType:'circuit_server'}};
+        }
+      }
+      if (quest === chapter.quests.main) nextState.tasks.main = completed;
+      else nextState.tasks.side[quest.id] = completed;
+      changed = true;
+    }
+    return changed;
+  }, session);
+}
+
+async function showLevel(chapterId, selectedLevelId) {
+  const levelSession = getAuthSnapshot();
+  // Do not retire the current room before the level GET actually succeeds.
+  const navigation = beginNavigation();
+  if (!selectedLevelId) {
+    throw new Error("正式电路关卡需要有效 ID");
+  }
+  const chapter = requireChapter(chapterId);
+  const selectedLevel = chapter.levels?.find(item => item.id === selectedLevelId);
+  let reply;
+  try {
+    reply = await api("GET", `/api/levels/${encodeURIComponent(selectedLevelId)}`,
+      undefined, {authToken:levelSession.token});
+  } catch (error) {
+    if (!stillNavigating(navigation, levelSession)) return;
+    throw error;
+  }
+  if (!stillNavigating(navigation, levelSession)) return;
+  await progressQueue.whenIdle(chapterId, levelSession);
+  if (!stillNavigating(navigation, levelSession)) return;
+  const spec = reply.level;
+  const host = page(
+    `${selectedLevel?.lineage || "正式关卡"} · ${selectedLevel?.title || spec.title}`,
+    "level circuit-level-page"
+  );
+  const levelView = viewGeneration;
+  const levelState = copy(saved.get(chapterId)?.state || defaultState(chapterId));
+  const returnContext = readQuestReturnContext(levelState.questReturn, {
+    chapterId, levelId:selectedLevelId, locations:chapter.locations,
+  });
+  const returnLocation = chapter.locations?.find(loc => loc.id === returnContext?.locationId);
+  const lifetime = { controller: new AbortController(), dispose: null };
+  activePlugin = lifetime;
+  let lastSaved = JSON.stringify(levelState);
+  let exitingLevel = false;
+  const module = await import("./circuit-editor.js");
+  if (activePlugin !== lifetime || lifetime.controller.signal.aborted ||
+      !stillOnView(levelView, levelSession)) return;
+  const ctx = Object.freeze({
+    container: host,
+    chapter: Object.freeze({ id: chapter.id, title: chapter.title, region: chapter.region }),
+    level: Object.freeze({ ...spec, lineage: selectedLevel?.lineage || "器派" }),
+    returnLabel: selectedLevelId === 'ch1_binary_decoder' ? '返回玉匠铺'
+      : returnContext?.questId && returnLocation?.name ? `返回${returnLocation.name}` : undefined,
+    completionHint: selectedLevelId === 'ch1_binary_decoder' ? '四种组合已通过，请返回玉匠铺，向玉匠回报。' : '',
+    state: levelState,
+    signal: lifetime.controller.signal,
+    api: (method, path, body, options = {}) => {
+      if (!stillOnView(levelView, levelSession)) throw new StaleOperationError();
+      return api(method, path, body, {...options, authToken:levelSession.token});
+    },
+    saveProgress: async (state, checkpoint) => {
+      if (!stillOnView(levelView, levelSession)) throw new StaleOperationError();
+      const snapshot = JSON.stringify(state);
+      const record = await saveChapter(chapterId, state, checkpoint, levelSession);
+      if (!stillOnView(levelView, levelSession)) throw new StaleOperationError();
+      if (state === levelState) lastSaved = snapshot;
+      return record;
+    },
+    exit: async () => {
+      if (!stillOnView(levelView, levelSession)) return;
+      // circuit-editor.js has already checked canLeave() before calling this callback.
+      if (exitingLevel || activePlugin !== lifetime) return;
+      exitingLevel = true;
+      try {
+        await loadGame();
+        if (!stillOnView(levelView, levelSession)) return;
+        // Navigation remains available if task-status synchronization temporarily fails.
+        try { await syncFirstCircuitQuestCompletion(chapterId); }
+        catch (error) { console.warn("电路任务进度暂未同步：", error); }
+        if (activePlugin !== lifetime ||
+            !stillOnView(levelView, levelSession)) return;
+        // Keep the editor active during asynchronous room entry. page()
+        // disposes it only when the destination room is actually mounted.
+        const latestState = saved.get(chapterId)?.state || levelState;
+        const restored = readQuestReturnContext(latestState.questReturn, {
+          chapterId, levelId:selectedLevelId, locations:chapter.locations,
+        });
+        await cloudDescend(() => {
+          if (activePlugin !== lifetime || !stillOnView(levelView, levelSession)) return;
+          return showRoom(chapterId,
+            resolveReturnLocation(latestState, chapter, selectedLevelId), restored);
+        }, {durationMs: 500});
+      } finally {
+        exitingLevel = false;
+      }
+    },
+  });
+  try {
+    const returned = await module.mount(ctx);
+    const disposer = typeof returned === "function" ? returned :
+      (returned && typeof returned.dispose === "function" ? () => returned.dispose() : null);
+    if (activePlugin !== lifetime || lifetime.controller.signal.aborted ||
+        !stillOnView(levelView, levelSession)) {
+      if (disposer) disposer();
+      return;
+    }
+    lifetime.dispose = disposer;
+    if (returned && typeof returned.canLeave === "function") {
+      lifetime.canLeave = returned.canLeave;
+    }
+  } catch (error) {
+    if (!stillOnView(levelView, levelSession)) return;
+    if (activePlugin === lifetime) {
+      cleanupPlugin();
+      page("电路编辑器加载失败");
+      el("p", error.message || "编辑器初始化失败", root);
+      button("返回房间", root, () => showRoom(chapterId, levelState.locationId));
+    }
+    throw error;
+  }
+}
+function renderTable(parent, headers, items, { scoreDates = null } = {}) {
+  if (!items.length) {
+    el("p", "暂无记录", parent);
+    return;
+  }
+  const table = el("table", undefined, parent);
+  const tr = el("tr", undefined, el("thead", undefined, table));
+  for (const title of headers) el("th", title, tr);
+  const tbody = el("tbody", undefined, table);
+  for (const [rowIndex, row] of items.entries()) {
+    const entry = el("tr", undefined, tbody);
+    for (const [columnIndex, value] of row.entries()) {
+      const cell = el("td", String(value ?? ""), entry);
+      if (typeof value === "number") cell.className = "number-cell";
+      if (scoreDates && columnIndex === 4) cell.classList.add("score-count-centered");
+      if (scoreDates && columnIndex === 5 && scoreDates[rowIndex]) {
+        cell.title = `完成日期：${scoreDates[rowIndex]}`;
+      }
+    }
+  }
+  return table;
+}
+function gradeCountLabel(record) {
+  if (!Number.isInteger(record.bestPassedCount) ||
+      !Number.isInteger(record.totalCount)) {
+    return "旧版演示未记录组数";
+  }
+  return `${record.bestPassedCount}/${record.totalCount} ${record.unit}`;
+}
+function formatCompletionDuration(record) {
+  // The personal scores endpoint must return the duration in its FIRST reply.
+  // Do not fetch again or mutate the table later.
+  if (!Object.prototype.hasOwnProperty.call(record, "completionDurationSeconds")) {
+    return "接口未提供";
+  }
+  const value = record.completionDurationSeconds;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return "—"; // Old / unsuccessful result: no actual completion duration.
+  }
+  if (value < 1) return "不足 1 秒";
+  const rounded = Math.round(value);
+  const hours = Math.floor(rounded / 3600);
+  const minutes = Math.floor((rounded % 3600) / 60);
+  const seconds = rounded % 60;
+  if (hours) return `${hours} 小时 ${minutes} 分 ${seconds} 秒`;
+  if (minutes) return `${minutes} 分 ${seconds} 秒`;
+  return `${seconds} 秒`;
+}
+async function showMyScores() {
+  const session = getAuthSnapshot();
+  const navigation = beginNavigation();
+  // One request, one render. Date remains available as a cell tooltip.
+  let reply;
+  try {
+    reply = await api("GET", "/api/circuit/results/mine");
+  } catch (error) {
+    if (!stillNavigating(navigation, session)) return;
+    throw error;
+  }
+  if (!stillNavigating(navigation, session)) return;
+  const records = Array.isArray(reply.results) ? reply.results : [];
+  page("", "scores");
+  renderResultsHeader("成绩");
+  // 成绩直接显示在凤鸟背景上，不再创建装饰底板或纸质容器。
+  // 保留真实接口、表格字段与独立滚动；仅在需要时横向滚动表格。
+  const content = el("main", undefined, root);
+  content.className = "scores-content";
+  content.setAttribute("aria-label", "个人成绩");
+  const scroller = el("div", undefined, content);
+  scroller.className = "scores-scroll";
+  scroller.tabIndex = 0;
+  scroller.setAttribute("role", "region");
+  scroller.setAttribute("aria-label", "关卡成绩记录（可滚动查看）");
+  if (!records.length) {
+    const empty = el("p", "暂无已提交成绩。", scroller);
+    empty.className = "scores-empty";
+  } else {
+    renderTable(scroller,
+      ["章节", "关卡", "状态", "最佳通过组数/步数", "提交次数", "完成用时"],
+      records.map((record) => [
+        record.chapterTitle, record.levelTitle, record.status,
+        gradeCountLabel(record),
+        record.submissionCount, formatCompletionDuration(record),
+      ]), { scoreDates: records.map((record) => record.completedDate || record.completedAt || null) });
+  }
+}
+async function boot() {
+  // Visiting the site always starts with the scenic entry screen.
+  // Existing sessions are verified before the entry button can lead to Home.
+  if (!hasToken()) { showLanding(); return; }
+  const session = getAuthSnapshot();
+  const bootView = viewGeneration;
+  try {
+    const reply = await api("GET", "/api/auth/me", undefined, {authToken:session.token});
+    if (!stillOnView(bootView, session)) return;
+    me = reply.user;
+    if (me.needsPasswordSetup) {
+      clearToken();
+      me = null;
+      showLanding();
+      return;
+    }
+    await loadGame();
+    if (!stillOnView(bootView, session)) return;
+    showLanding();
+  } catch (error) {
+    // Superseded reads are not authentication failures.
+    if (error?.code === 'STALE_OPERATION') return;
+    // A late boot failure must never clear a token or replace a newer page.
+    if (!stillOnView(bootView, session)) return;
+    clearToken();
+    progressQueue.invalidatePending();
+    me = null;
+    showLanding();
+  }
+}
+boot();

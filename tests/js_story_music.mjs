@@ -43,6 +43,7 @@ a.currentTime = 42;
 music.cue("hai-array");
 const b = audios[1];
 music.scene({pageClass: "page--home"});
+music.cue(null);
 b.calls[0].resolve(); await flush();
 assert.equal(a.paused, false, "stale play must not stop the selected track");
 advance(300);
@@ -137,4 +138,39 @@ assert.equal(warnings.length, warningCount, "stale failure does not warn or fall
 assert.ok(selectedAudio.src.endsWith("/po-hui.mp3"));
 selectedCall.resolve(); await flush(); advance(1600);
 assert.equal(staleMusic.current(), "po-hui");
+
+for (const name of ["NotAllowedError", "AbortError"]) {
+  storage.clear();
+  const retryMusic = createMusic();
+  const audio = audios.at(-2);
+  const beforeWarnings = warnings.length;
+  retryMusic.scene({pageClass: "page--home"}); retryMusic.start();
+  audio.calls.at(-1).reject(Object.assign(new Error(name), {name}));
+  await flush();
+  assert.equal(warnings.length, beforeWarnings, `${name} does not warn`);
+  assert.ok(audio.src.endsWith("/jieyuan-zhiyi.mp3"), `${name} does not fall back`);
+  assert.equal(audio.paused, true);
+  if (name === "NotAllowedError") retryMusic.start();
+  else retryMusic.scene({pageClass: "page--home"});
+  assert.equal(audio.calls.length, 2, `${name} can retry`);
+  audio.calls.at(-1).resolve(); await flush(); advance(1600);
+  assert.equal(retryMusic.current(), "jieyuan-zhiyi");
+}
+
+storage.clear();
+const pinMusic = createMusic();
+const pinA = audios.at(-2), pinB = audios.at(-1);
+pinMusic.scene({family: "room", locationId: "yin-jingbo-meeting", pageClass: "page--room"});
+pinMusic.start(); pinA.calls.at(-1).resolve(); await flush(); advance(1600);
+pinMusic.cue("hai-array"); pinB.calls.at(-1).resolve(); await flush(); advance(1600);
+pinMusic.scene({family: "room", locationId: "yin-jingbo-meeting", pageClass: "page--room"});
+assert.equal(pinMusic.current(), "po-hui", "same scene keeps cue pinned");
+pinMusic.cue(null);
+pinA.calls.at(-1).resolve(); await flush(); advance(1600);
+assert.equal(pinMusic.current(), "du-xian-bei", "cue(null) restores scene");
+pinMusic.cue("hai-array"); pinB.calls.at(-1).resolve(); await flush(); advance(1600);
+pinMusic.scene({family: "room", locationId: "yin-zhenxun-road", pageClass: "page--room"});
+const road = [pinA, pinB].find(audio => audio.src?.endsWith("/du-guan-shan.mp3"));
+road.calls.at(-1).resolve(); await flush(); advance(1600);
+assert.equal(pinMusic.current(), "du-guan-shan", "location change releases cue");
 console.log("Story music tests PASS");

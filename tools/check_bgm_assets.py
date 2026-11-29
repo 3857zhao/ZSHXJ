@@ -22,6 +22,7 @@ def main():
     print(f"missing files: {len(missing)}")
     for track_id in missing:
         print(f"- {track_id}: {track_id}.mp3")
+    print("放入文件后请刷新页面，缺失记录按页面会话缓存。")
     if args.strict and missing:
         return 1
     return 0

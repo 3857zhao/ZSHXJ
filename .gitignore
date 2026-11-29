@@ -12,4 +12,4 @@ test.sqlite3-wal
 # 用户自行提供的配乐及施工备份不纳入版本库。
 public/assets/audio/bgm/*.mp3
 public/assets/audio/bgm/*.ogg
-*.bak-????????-bgm
+*.bak-*-bgm*

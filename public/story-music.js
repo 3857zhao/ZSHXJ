@@ -131,9 +131,15 @@ export function createMusic({onPlayingChange = () => {}} = {}) {
   let desired = null, current = null, unlocked = false, settings = false, dialogue = false, generation = 0;
   let settingsFactor = 1, duckFactor = 1, settingsTimer = null, duckTimer = null;
   let lastScene = {family: '', locationId: '', pageClass: ''};
+  let pinScene = {locationId: '', pageClass: ''};
   const channels = [new Audio(), new Audio()].map(audio => ({audio, id: null, factor: 0, request: 0, pending: false}));
   const warned = new Set(), missing = new Set();
-  let timer = null, playing = false, requested = null, sceneId = null;
+  let timer = null, playing = false, requested = null, sceneId = null, pinnedCue = null;
+  function classify(error) {
+    if (error?.name === "NotAllowedError") return "blocked";
+    if (error?.name === "AbortError") return "aborted";
+    return "missing";
+  }
   function warn(id, replacement) {
     if (warned.has(id)) return;
     warned.add(id);
@@ -195,8 +201,10 @@ export function createMusic({onPlayingChange = () => {}} = {}) {
     channels.forEach(c => { c.pending = false; });
     if (existing) {
       existing.request = token;
+      let failed = false;
       existing.audio.onerror = () => {
-        if (existing.request !== token || generation !== token || desired !== id) return;
+        if (failed || existing.request !== token || generation !== token || desired !== id) return;
+        failed = true;
         existing.audio.pause();
         report();
         fallback(id);
@@ -216,15 +224,17 @@ export function createMusic({onPlayingChange = () => {}} = {}) {
     next.factor = 0;
     next.request = token; next.pending = true;
     let failed = false;
-    const fail = () => {
+    const fail = error => {
       if (failed || next.request !== token || generation !== token || desired !== id) return;
       failed = true;
       next.pending = false;
+      const kind = classify(error);
+      if (kind === "blocked") unlocked = false;
       next.audio.pause();
       report();
-      fallback(id);
+      if (kind === "missing") fallback(id);
     };
-    next.audio.onerror = fail;
+    next.audio.onerror = () => fail();
     render();
     try {
       Promise.resolve(next.audio.play()).then(() => {
@@ -234,7 +244,7 @@ export function createMusic({onPlayingChange = () => {}} = {}) {
         current = id;
         animate(channels.map(c => c === next ? 1 : 0), CROSSFADE_SECONDS * 1000, () => channels.forEach(c => { if (c !== next) c.audio.pause(); }));
       }).catch(fail);
-    } catch { fail(); }
+    } catch (error) { fail(error); }
   }
   document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); else play(); });
   return {
@@ -252,6 +262,10 @@ export function createMusic({onPlayingChange = () => {}} = {}) {
           if (p === 1) { clearInterval(settingsTimer); settingsTimer = null; }
         }, 30);
       }
+      const changed = (scene.locationId || '') !== (pinScene.locationId || '') || (scene.pageClass || '') !== (pinScene.pageClass || '');
+      pinScene = {locationId: scene.locationId || '', pageClass: scene.pageClass || ''};
+      if (pinnedCue !== null && !changed) { play(); return; }
+      if (changed) pinnedCue = null;
       const id = resolveScene(scene);
       if (id !== null) {
         const themeChanged = actThemeFor(lastScene.locationId) !== actThemeFor(scene.locationId);
@@ -260,7 +274,7 @@ export function createMusic({onPlayingChange = () => {}} = {}) {
         sceneId = id;
         if (id !== requested || (sceneChanged && themeChanged && missing.has(id))) {
           requested = id; desired = id; play();
-        }
+        } else if (!channels.some(c => c.id === desired && (!c.audio.paused || c.pending))) play();
       }
     },
     duck(active) {
@@ -277,7 +291,15 @@ export function createMusic({onPlayingChange = () => {}} = {}) {
         if (p === 1) { clearInterval(duckTimer); duckTimer = null; }
       }, 30);
     },
-    cue(id) { requested = resolveCue(id); desired = requested; play(); },
+    cue(id) {
+      if (id == null) {
+        pinnedCue = null;
+        if (sceneId !== null) { requested = sceneId; desired = sceneId; play(); }
+        return;
+      }
+      pinnedCue = id;
+      requested = resolveCue(id); desired = requested; play();
+    },
     enabled: () => enabled, volume: () => volume,
     setEnabled(value) { enabled = Boolean(value); writeSetting(STORAGE_ENABLED, enabled ? "on" : "off"); if (enabled) play(); else stop(); },
     setVolume(value, persist = false) { const n = Number(value); if (Number.isFinite(n)) volume = Math.max(0, Math.min(1, n)); if (persist) writeSetting(STORAGE_VOLUME, volume); render(); },

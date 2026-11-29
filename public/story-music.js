@@ -3,7 +3,10 @@ const STORAGE_VOLUME = 'zshxj.visual.c038.musicVolume';
 const DEFAULT_VOLUME = 0.6;
 const CROSSFADE_SECONDS = 1.6;
 const SILENCE_SECONDS = 0.2;
-const SETTINGS_ATTENUATION = 10 ** (-8 / 20);
+const DIALOGUE_DUCK_DB = -12;
+const SETTINGS_DUCK_DB = -8;
+const DIALOGUE_ATTENUATION = 10 ** (DIALOGUE_DUCK_DB / 20);
+const SETTINGS_ATTENUATION = 10 ** (SETTINGS_DUCK_DB / 20);
 
 const trackRows = [
   ['jieyuan-zhiyi', '界园志异', '岁的界园志异OST', 0.45],
@@ -34,8 +37,8 @@ const trackRows = [
   ['yan-yi-shi-ge', '湮佚诗歌', '照我以火OST', 0.55],
 ];
 
-export const TRACKS = Object.freeze(trackRows.map(([id, title, album, gain], index) => Object.freeze({
-  id, title, album, gain, phase: index < 12 ? 1 : 2,
+export const TRACKS = Object.freeze(trackRows.map(([id, title, album, gain]) => Object.freeze({
+  id, title, album, gain, phase: 1,
   file: `assets/audio/bgm/${id}.mp3`,
 })));
 
@@ -63,6 +66,16 @@ const familyFallback = new Map([
   ['mengjin', 'ji-rang-ge'], ['taosi', 'can-juan'], ['yanwei', 'can-juan'],
   ['yangcheng', 'du-guan-shan'], ['yin', 'jiang-jin-jiu'], ['mao', 'xiang-feng-shi-yu'],
 ]);
+function actThemeFor(locationId) {
+  const location = String(locationId || '');
+  if (location.startsWith('mengjin-')) return 'ji-rang-ge';
+  if (location.startsWith('taosi-') || location.startsWith('yanwei-')) return 'can-juan';
+  if (location.startsWith('yangcheng-')) return 'du-guan-shan';
+  if (location.startsWith('yin-')) return 'jiang-jin-jiu';
+  if (location.startsWith('mao-')) return 'xiang-feng-shi-yu';
+  return 'xi-jing-shi';
+}
+
 const cueMap = new Map([
   ['hai-array', 'po-hui'], ['hai-jade-shop', 'ji-rang-ge'], ['hai-diviner', 'sui-shi-qixiang'],
   ['hai-old-age', 'xiao-yao-nan'], ['hai-death', 'yi-nan-ping'], ['zi-split', 'xu-cang-mang'],
@@ -86,7 +99,6 @@ export function resolveScene({ family, locationId, pageClass } = {}) {
     }
     return 'xi-jing-shi';
   }
-  if (familyFallback.has(String(family || '').toLowerCase())) return familyFallback.get(String(family).toLowerCase());
   if (classes.includes('map--world')) return sceneMap.get('world');
   if (classes.includes('map--chapter')) return sceneMap.get('chapter');
   for (const name of classes) {
@@ -116,21 +128,45 @@ export function createMusic({onPlayingChange = () => {}} = {}) {
   let volume = readSetting(STORAGE_VOLUME, DEFAULT_VOLUME, value => {
     const n = Number(value); return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : DEFAULT_VOLUME;
   });
-  let desired = null, current = null, unlocked = false, settings = false, generation = 0;
-  let settingsFactor = 1, settingsTimer = null;
+  let desired = null, current = null, unlocked = false, settings = false, dialogue = false, generation = 0;
+  let settingsFactor = 1, duckFactor = 1, settingsTimer = null, duckTimer = null;
+  let lastScene = {family: '', locationId: '', pageClass: ''};
   const channels = [new Audio(), new Audio()].map(audio => ({audio, id: null, factor: 0, request: 0, pending: false}));
-  const warned = new Set();
-  let timer = null;
-  function warn(id) {
-    if (!warned.has(id)) { warned.add(id); console.warn(`[配乐] 无法播放 ${id}`); }
+  const warned = new Set(), missing = new Set();
+  let timer = null, playing = false, requested = null, sceneId = null;
+  function warn(id, replacement) {
+    if (warned.has(id)) return;
+    warned.add(id);
+    const to = replacement ? `，改用 ${replacement}` : '';
+    console.warn(`[配乐] 主曲 ${id} 缺失（${trackById.get(id)?.file || id}）${to}`);
   }
-  function report() { onPlayingChange(channels.some(c => !c.audio.paused && c.factor > 0)); }
+  function report() {
+    const next = channels.some(c => !c.audio.paused && c.factor > 0);
+    if (next === playing) return;
+    playing = next;
+    onPlayingChange(next);
+  }
   function render() {
+    const attenuation = Math.min(settingsFactor, duckFactor);
     for (const c of channels) {
       const track = trackById.get(c.id);
-      c.audio.volume = Math.max(0, Math.min(1, (track?.gain || 0) * volume * settingsFactor * c.factor));
+      c.audio.volume = Math.max(0, Math.min(1, (track?.gain || 0) * volume * attenuation * c.factor));
     }
     report();
+  }
+  function fallback(fromId) {
+    if (fromId === 'SILENCE') return;
+    missing.add(fromId);
+    const candidates = [
+      actThemeFor(lastScene.locationId),
+      'xi-jing-shi',
+      'SILENCE',
+    ];
+    const next = candidates.find(id => id === 'SILENCE' || (!missing.has(id) && id !== fromId));
+    warn(fromId, next === 'SILENCE' ? '静音' : next);
+    if (!next || next === 'SILENCE') { desired = 'SILENCE'; stop(); return; }
+    desired = next;
+    play();
   }
   function animate(targets, duration, done) {
     clearInterval(timer);
@@ -143,6 +179,7 @@ export function createMusic({onPlayingChange = () => {}} = {}) {
     }, 30);
   }
   function stop() {
+    if (!unlocked) return;
     ++generation;
     channels.forEach(c => { c.pending = false; });
     animate([0, 0], SILENCE_SECONDS * 1000, () => { channels.forEach(c => c.audio.pause()); current = null; report(); });
@@ -151,12 +188,19 @@ export function createMusic({onPlayingChange = () => {}} = {}) {
     if (!unlocked || !enabled || document.hidden || !desired || desired === "SILENCE") { stop(); return; }
     const id = desired, track = trackById.get(id);
     if (!track) return;
+    if (missing.has(id)) { fallback(id); return; }
     const existing = channels.find(c => c.id === id && (!c.audio.paused || c.pending));
     if (existing?.pending) return;
     const token = ++generation;
     channels.forEach(c => { c.pending = false; });
     if (existing) {
       existing.request = token;
+      existing.audio.onerror = () => {
+        if (existing.request !== token || generation !== token || desired !== id) return;
+        existing.audio.pause();
+        report();
+        fallback(id);
+      };
       current = id;
       animate(channels.map(c => c === existing ? 1 : 0), 300, () => channels.forEach(c => { if (c !== existing) c.audio.pause(); }));
       return;
@@ -171,17 +215,26 @@ export function createMusic({onPlayingChange = () => {}} = {}) {
     }
     next.factor = 0;
     next.request = token; next.pending = true;
-    next.audio.onerror = () => { if (next.id === id) { warn(track.file); next.audio.pause(); report(); } };
+    let failed = false;
+    const fail = () => {
+      if (failed || next.request !== token || generation !== token || desired !== id) return;
+      failed = true;
+      next.pending = false;
+      next.audio.pause();
+      report();
+      fallback(id);
+    };
+    next.audio.onerror = fail;
     render();
     try {
       Promise.resolve(next.audio.play()).then(() => {
-        if (next.request !== token) return;
+        if (failed || next.request !== token) return;
         next.pending = false;
         if (token !== generation || desired !== id || !enabled || document.hidden) { next.audio.pause(); return; }
         current = id;
         animate(channels.map(c => c === next ? 1 : 0), CROSSFADE_SECONDS * 1000, () => channels.forEach(c => { if (c !== next) c.audio.pause(); }));
-      }).catch(() => { if (next.request === token) next.pending = false; if (token === generation) { warn(track.file); report(); } });
-    } catch { next.pending = false; warn(track.file); }
+      }).catch(fail);
+    } catch { fail(); }
   }
   document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); else play(); });
   return {
@@ -200,12 +253,34 @@ export function createMusic({onPlayingChange = () => {}} = {}) {
         }, 30);
       }
       const id = resolveScene(scene);
-      if (id !== null && id !== desired) { desired = id; play(); }
+      if (id !== null) {
+        const themeChanged = actThemeFor(lastScene.locationId) !== actThemeFor(scene.locationId);
+        const sceneChanged = id !== sceneId || scene.locationId !== lastScene.locationId || scene.pageClass !== lastScene.pageClass;
+        lastScene = scene;
+        sceneId = id;
+        if (id !== requested || (sceneChanged && themeChanged && missing.has(id))) {
+          requested = id; desired = id; play();
+        }
+      }
     },
-    cue(id) { desired = resolveCue(id); play(); },
+    duck(active) {
+      active = Boolean(active);
+      if (dialogue === active) return;
+      dialogue = active;
+      clearInterval(duckTimer);
+      const initial = duckFactor, target = active ? DIALOGUE_ATTENUATION : 1;
+      const start = performance.now(), duration = active ? 300 : 600;
+      duckTimer = setInterval(() => {
+        const p = Math.min(1, (performance.now() - start) / duration);
+        duckFactor = initial + (target - initial) * p;
+        render();
+        if (p === 1) { clearInterval(duckTimer); duckTimer = null; }
+      }, 30);
+    },
+    cue(id) { requested = resolveCue(id); desired = requested; play(); },
     enabled: () => enabled, volume: () => volume,
     setEnabled(value) { enabled = Boolean(value); writeSetting(STORAGE_ENABLED, enabled ? "on" : "off"); if (enabled) play(); else stop(); },
-    setVolume(value) { const n = Number(value); if (Number.isFinite(n)) volume = Math.max(0, Math.min(1, n)); writeSetting(STORAGE_VOLUME, volume); render(); },
+    setVolume(value, persist = false) { const n = Number(value); if (Number.isFinite(n)) volume = Math.max(0, Math.min(1, n)); if (persist) writeSetting(STORAGE_VOLUME, volume); render(); },
     current: () => current,
   };
 }

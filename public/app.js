@@ -459,6 +459,7 @@ function showSettings() {
   volume.value = String(Math.round(storyFeel.musicVolume() * 100));
   volume.setAttribute("aria-label", "音乐音量");
   volume.addEventListener("input", () => storyFeel.setMusicVolume(Number(volume.value) / 100));
+  volume.addEventListener("change", () => storyFeel.setMusicVolume(Number(volume.value) / 100, true));
   el("p", "配乐仅用于课程演示，公开发布需替换为已授权曲目。", panel);
   button("返回主界面", root, showHome);
 }

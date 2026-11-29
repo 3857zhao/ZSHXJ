@@ -72,12 +72,18 @@ export function mountStoryFeel(root) {
     clearTarget();
   }
 
+  let musicSceneKey = null;
   function sceneMode() {
     const stage = root.querySelector(".room-stage[data-visual-location]");
     const viewed = stage?.getAttribute("data-visual-location") || "";
     const family = root.classList.contains("page--map") ? "map" :
       stage ? "room" : root.classList.contains("page--level") ? "level" : "";
-    music.scene({family, locationId: viewed, pageClass: root.className});
+    const sceneKey = JSON.stringify([family, viewed, root.className]);
+    if (sceneKey !== musicSceneKey) {
+      musicSceneKey = sceneKey;
+      music.scene({family, locationId: viewed, pageClass: root.className});
+    }
+    music.duck(Boolean(root.querySelector(".room-dialogue--open")));
     if (viewed === area && family === level) return;
     area = viewed;
     level = family;
@@ -194,7 +200,7 @@ export function mountStoryFeel(root) {
   });
 
   const observer = new MutationObserver(sceneMode);
-  observer.observe(root, {childList: true, attributes: true, attributeFilter: ["class"]});
+  observer.observe(root, {childList: true, subtree: true, attributes: true, attributeFilter: ["class", "data-visual-location"]});
   sceneMode();
 
   return {
@@ -203,7 +209,7 @@ export function mountStoryFeel(root) {
     musicEnabled: () => music.enabled(),
     musicVolume: () => music.volume(),
     setMusic: value => music.setEnabled(value),
-    setMusicVolume: value => music.setVolume(value),
+    setMusicVolume: (value, persist = false) => music.setVolume(value, persist),
     setCursor(value) {
       cursorEnabled = value;
       save(CURSOR_KEY, value);
